@@ -5,11 +5,12 @@
 // Imports
 //==================================================================================================
 
-use ::alloc::collections::LinkedList;
+use ::alloc::collections::vec_deque::VecDeque;
 use ::sys::{
     ipc::Message,
     pm::ThreadIdentifier,
 };
+use alloc::boxed::Box;
 
 //==================================================================================================
 //  Structures
@@ -23,7 +24,7 @@ use ::sys::{
 #[derive(Default)]
 pub struct Mailbox {
     /// Buffered messages.
-    buffer: LinkedList<Message>,
+    buffer: VecDeque<Box<Message>>,
 }
 
 //==================================================================================================
@@ -31,6 +32,12 @@ pub struct Mailbox {
 //==================================================================================================
 
 impl Mailbox {
+    pub fn new() -> Self {
+        Self {
+            buffer: VecDeque::with_capacity(1),
+        }
+    }
+
     ///
     /// # Description
     ///
@@ -40,7 +47,7 @@ impl Mailbox {
     ///
     /// - `message`: Message to be sent.
     ///
-    pub fn send(&mut self, message: Message) {
+    pub fn send(&mut self, message: Box<Message>) {
         self.buffer.push_back(message);
     }
 
@@ -58,7 +65,7 @@ impl Mailbox {
     /// If a message that was addressed to the given thread or its process was found,
     /// it is returned. Otherwise, no message is returned instead.
     ///
-    pub fn receive(&mut self, tid: ThreadIdentifier) -> Option<Message> {
+    pub fn receive(&mut self, tid: ThreadIdentifier) -> Option<Box<Message>> {
         // Search for a message that is addressed to the thread.
         let message_index = self
             .buffer
@@ -67,7 +74,7 @@ impl Mailbox {
 
         // If a message was found, remove it from the buffer and return it.
         if let Some(index) = message_index {
-            return Some(self.buffer.remove(index));
+            return self.buffer.remove(index);
         }
 
         // Locate the first message that is addressed to the process.
@@ -78,7 +85,7 @@ impl Mailbox {
 
         // If a message was found, remove it from the buffer and return it.
         if let Some(index) = message_index {
-            return Some(self.buffer.remove(index));
+            return self.buffer.remove(index);
         }
 
         None
