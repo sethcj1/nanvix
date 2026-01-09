@@ -22,7 +22,7 @@ use ::core::mem;
 // Structures
 //==================================================================================================
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MessageSender(i32);
 
 impl MessageSender {
@@ -53,7 +53,7 @@ impl From<ThreadIdentifier> for MessageSender {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MessageReceiver(i32);
 
 impl MessageReceiver {
@@ -93,7 +93,7 @@ impl From<ThreadIdentifier> for MessageReceiver {
 ///
 /// - All fields in this structure are intentionally public to enable zero-copy message parsing.
 ///
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 #[repr(C, packed)]
 pub struct Message {
     /// Type of the message.
@@ -105,6 +105,7 @@ pub struct Message {
     /// Message status.
     pub status: i32,
     /// Payload of the message.
+    #[serde(with = "serde_big_array::BigArray")]
     pub payload: [u8; Self::PAYLOAD_SIZE],
 }
 ::static_assert::assert_eq_size!(Message, config::kernel::IPC_MESSAGE_SIZE);

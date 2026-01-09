@@ -248,6 +248,20 @@ impl IoThread {
                                             start_instant.elapsed().as_millis()
                                         );
                                     },
+                                    NanvixdCommand::Pause => {control_tx.send(IoControlCommand::Pause).await?;},
+                                    NanvixdCommand::CreateSnapshot => {
+                                        control_tx.send(IoControlCommand::CreateSnapshot).await?;
+                                        // TODO: add error logging.
+                                        // TODO: send vCPU's counter of sent messages to nanvixd, forward to linuxd.
+                                    },
+                                    NanvixdCommand::Resume => {control_tx.send(IoControlCommand::Resume).await?;},
+                                    NanvixdCommand::LoadSnapshot => {control_tx.send(IoControlCommand::LoadSnapshot).await?;},
+                                    NanvixdCommand::Start => {control_tx.send(IoControlCommand::StartMicroVm).await?;},
+                                    NanvixdCommand::SystemVmCounter => {
+                                        control_tx.send(IoControlCommand::SystemVmCounter).await?;
+                                        // TODO: add error logging.
+                                        // TODO: make this message carry the counter.
+                                    },
                                 }
                             }
                         },
@@ -263,24 +277,9 @@ impl IoThread {
                     match result {
                         Some(response) => {
                             match response {
-                                IoControlResponse::FlushInput => {
-                                    debug!("input flush completed");
-                                    // Messages are no longer buffer, nothing to flush. We should remove this.
-                                    if let Err(error) =
-                                        control_tx.send(IoControlCommand::LinuxDaemonFlushed).await
-                                    {
-                                        debug!(
-                                            "control channel closed while sending flush ack: {error}"
-                                        );
-                                        break Ok(());
-                                    }
-                                },
-                                IoControlResponse::FlushOutput => {
-                                    // Messages are no longer buffer, nothing to flush. We should remove this.
-                                    debug!("output flush completed");
-                                },
                                 IoControlResponse::MicroVmPaused => {
                                     debug!("microvm pause acknowledged");
+                                    // TODO: send ack to nanvixd.
                                 },
                                 IoControlResponse::SnapshotCreated => {
                                     debug!("snapshot created");

@@ -76,8 +76,9 @@ use crate::{
         VcpuControlResponse,
     },
     vmm::{
+        DeliverToStdinFn,
         MicroVmArgs,
-        StdinFn,
+        ReadStdinInputFn,
         StdoutFn,
         VirtualMemory,
         Vmm,
@@ -235,18 +236,21 @@ impl UserVm {
 
         // Input function used for emulating I/O port reads.
         #[cfg(not(feature = "hyperlight"))]
-        let vmm_stdin_fn: Box<StdinFn> =
+        let (vmm_read_stdin_input_fn, vmm_deliver_to_stdin_fn) =
             build_input_fn(vcpu_thread_stdin_rx, args.counters.clone());
 
         #[cfg(feature = "hyperlight")]
         let handles: UserVmHandles = handles::UserVmHandles::default();
 
         #[cfg(feature = "hyperlight")]
-        let vmm_stdin_fn: Box<StdinFn> =
+        let (vmm_read_stdin_input_fn, vmm_deliver_to_stdin_fn) =
             build_input_fn(vcpu_thread_stdin_rx, args.counters.clone(), handles.clone());
 
+        let counters_clone: MessageCounters = args.counters.clone();
         let microvm: Vmm = Vmm::new(MicroVmArgs {
-            input: vmm_stdin_fn,
+            read_input: vmm_read_stdin_input_fn,
+            deliver_input: vmm_deliver_to_stdin_fn,
+            get_stdin_counter: Box::new(move || counters_clone.get_vmm_thread_messages_received()),
             output: vmm_stdout_fn,
             stderr: vmm_stderr_fn,
             memory_size: args.memory_size,
@@ -308,7 +312,6 @@ impl UserVm {
             vcpu_control_tx,
             pause_microvm(guest.clone(), vmem.clone()),
             resume_microvm(guest.clone(), vmem.clone()),
-            create_snapshot_fn(microvm.clone(), filename.clone()),
             load_snapshot_fn(microvm.clone(), filename.clone()),
         );
 
@@ -335,14 +338,6 @@ impl UserVm {
 
         exit_code
     }
-}
-
-fn create_snapshot_fn(microvm: Vmm, filename: String) -> Box<LoadSnapshotFn> {
-    Box::new(move || {
-        let microvm = microvm.clone();
-        let filename = filename.clone();
-        Box::pin(async move { microvm.create_snapshot(filename).await })
-    })
 }
 
 fn load_snapshot_fn(microvm: Vmm, filename: String) -> Box<LoadSnapshotFn> {
@@ -448,13 +443,9 @@ pub fn get_stderr_writer(vm_stderr: Option<String>) -> Result<Box<dyn Write + Se
 pub fn build_input_fn(
     mut input_queue: Receiver<Message>,
     counters: MessageCounters,
-) -> Box<StdinFn> {
-    // Input function used for emulating I/O port reads.
-    let input = move |guest: &Arc<Mutex<Guest>>,
-                      vmem: &Arc<Mutex<VirtualMemory>>,
-                      data,
-                      size|
-          -> Result<()> {
+) -> (Box<ReadStdinInputFn>, Box<DeliverToStdinFn>) {
+    // Input functions used for emulating I/O port reads.
+    let read_input = move |size| -> Result<Message> {
         use std::mem;
         on_input_function_called(&counters);
 
@@ -476,18 +467,7 @@ pub fn build_input_fn(
 
                 on_message_received_from_memory_thread(&counters);
                 msg.message_type = MessageType::Ikc;
-                let mut locked_guest: MutexGuard<'_, Guest> = guest.blocking_lock();
-                let mut locked_vm: MutexGuard<'_, VirtualMemory> = vmem.blocking_lock();
-
-                // Label: uservm::lib::vm_input::vm_write_bytes()
-                profiler::timestamp_message!(
-                    &mut msg.payload,
-                    mem::offset_of!(syscall::LinuxDaemonMessage, payload)
-                        + mem::offset_of!(syscall::unistd::message::ReadResponse, buffer)
-                );
-
-                locked_vm.write_bytes(data as u64, &msg.to_bytes())?;
-                locked_guest.consume_credit(&mut locked_vm)?;
+                Ok(msg)
             },
             // Channel has disconnected.
             None => {
@@ -496,11 +476,28 @@ pub fn build_input_fn(
                 anyhow::bail!(reason);
             },
         }
-
-        Ok(())
     };
 
-    Box::new(input)
+    let deliver_input = move |guest: &Arc<Mutex<Guest>>,
+                              vmem: &Arc<Mutex<VirtualMemory>>,
+                              data,
+                              mut msg: Message|
+          -> Result<()> {
+        let mut locked_guest: MutexGuard<'_, Guest> = guest.blocking_lock();
+        let mut locked_vm: MutexGuard<'_, VirtualMemory> = vmem.blocking_lock();
+
+        // Label: uservm::lib::vm_input::vm_write_bytes()
+        profiler::timestamp_message!(
+            &mut msg.payload,
+            mem::offset_of!(syscall::LinuxDaemonMessage, payload)
+                + mem::offset_of!(syscall::unistd::message::ReadResponse, buffer)
+        );
+
+        locked_vm.write_bytes(data as u64, &msg.to_bytes())?;
+        locked_guest.consume_credit(&mut locked_vm)
+    };
+
+    (Box::new(read_input), Box::new(deliver_input))
 }
 
 #[cfg(feature = "hyperlight")]
@@ -508,8 +505,8 @@ pub fn build_input_fn(
     mut input_queue: Receiver<Message>,
     counters: MessageCounters,
     handles: UserVmHandles,
-) -> Box<StdinFn> {
-    let input = move || -> Result<Vec<u8>, hyperlight_host::HyperlightError> {
+) -> (Box<ReadStdinInputFn>, Box<DeliverToStdinFn>) {
+    let read_input = move || -> Result<Message> {
         on_input_function_called(&counters);
         match input_queue.blocking_recv() {
             Some(mut msg) => {
@@ -522,35 +519,8 @@ pub fn build_input_fn(
 
                 on_message_received_from_memory_thread(&counters);
                 msg.message_type = MessageType::Ikc;
-
-                let guest_arc: Arc<Mutex<Guest>> = handles.get_guest_handle().ok_or_else(|| {
-                    let reason: &str = "guest handle not set in UserVmHandles";
-                    error!("input(): {reason}");
-                    hyperlight_host::HyperlightError::AnyhowError(anyhow::Error::msg(reason))
-                })?;
-
-                let mut locked_guest: MutexGuard<'_, Guest> = guest_arc.blocking_lock();
-
-                let vmem_arc: Arc<Mutex<VirtualMemory>> =
-                    handles.get_vmem_handle().ok_or_else(|| {
-                        let reason: &str = "vmem handle not set in UserVmHandles";
-                        error!("input(): {reason}");
-                        hyperlight_host::HyperlightError::AnyhowError(anyhow::Error::msg(reason))
-                    })?;
-
-                let mut locked_vmem: MutexGuard<'_, VirtualMemory> = vmem_arc.blocking_lock();
-
-                // Label: uservm::lib::vm_input::vm_write_bytes()
-                profiler::timestamp_message!(
-                    &mut msg.payload,
-                    std::mem::offset_of!(syscall::LinuxDaemonMessage, payload)
-                        + std::mem::offset_of!(syscall::unistd::message::ReadResponse, buffer)
-                );
-
-                locked_guest.consume_credit(&mut locked_vmem)?;
-                Ok(msg.to_bytes().to_vec())
+                Ok(msg)
             },
-
             // Channel has disconnected.
             None => {
                 let reason: String = "channel has been disconnected".to_string();
@@ -560,7 +530,35 @@ pub fn build_input_fn(
         }
     };
 
-    Box::new(input)
+    let deliver_input = move |msg: Message| -> Result<Vec<u8>, hyperlight_host::HyperlightError> {
+        let guest_arc: Arc<Mutex<Guest>> = handles.get_guest_handle().ok_or_else(|| {
+            let reason: &str = "guest handle not set in UserVmHandles";
+            error!("input(): {reason}");
+            hyperlight_host::HyperlightError::AnyhowError(anyhow::Error::msg(reason))
+        })?;
+
+        let mut locked_guest: MutexGuard<'_, Guest> = guest_arc.blocking_lock();
+
+        let vmem_arc: Arc<Mutex<VirtualMemory>> = handles.get_vmem_handle().ok_or_else(|| {
+            let reason: &str = "vmem handle not set in UserVmHandles";
+            error!("input(): {reason}");
+            hyperlight_host::HyperlightError::AnyhowError(anyhow::Error::msg(reason))
+        })?;
+
+        let mut locked_vmem: MutexGuard<'_, VirtualMemory> = vmem_arc.blocking_lock();
+
+        // Label: uservm::lib::vm_input::vm_write_bytes()
+        profiler::timestamp_message!(
+            &mut msg.payload,
+            std::mem::offset_of!(syscall::LinuxDaemonMessage, payload)
+                + std::mem::offset_of!(syscall::unistd::message::ReadResponse, buffer)
+        );
+
+        locked_guest.consume_credit(&mut locked_vmem)?;
+        Ok(msg.to_bytes().to_vec())
+    };
+
+    (Box::new(read_input), Box::new(deliver_input))
 }
 
 ///

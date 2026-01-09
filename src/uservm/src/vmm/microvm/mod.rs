@@ -32,6 +32,7 @@ use crate::vmm::{
 #[cfg(target_os = "linux")]
 use crate::{
     orchestrator::{
+        SHUTDOWN_TIMEOUT,
         VcpuControlCommand,
         VcpuControlResponse,
     },
@@ -69,7 +70,10 @@ use ::std::{
         },
     },
 };
-use ::sys::error::ErrorCode;
+use ::sys::{
+    error::ErrorCode,
+    ipc::Message,
+};
 use ::syslog::{
     error,
     trace,
@@ -101,6 +105,24 @@ pub const INTERRUPT_SIGNAL: c_int = SIGUSR1;
 /// Signal used to kill the vCPU thread.
 pub const KILL_SIGNAL: c_int = libc::SIGKILL;
 
+/// Filename used for snapshot files when no name is provided.
+const DEFAULT_SNAPSHOT_FILENAME: &str = "default";
+
+/// Exit status for success.
+const EXIT_SUCCESS: u16 = 0;
+
+/// Extension for files holding the virtual memory contents from a snapshot.
+const VMEM_EXTENSION: &str = "vmem";
+
+/// Extension for files holding the KVM state contents from a snapshot.
+const KVM_EXTENSION: &str = "kvm";
+
+/// Check for shutdown every TIMEOUT / TIMEOUT_TOLERANCE interval.
+const TIMEOUT_TOLERANCE: u32 = 10;
+
+/// Extension for files holding the channel state from a snapshot.
+const CHAN_EXTENSION: &str = "chan";
+
 //==================================================================================================
 // Thread-Local Variables
 //==================================================================================================
@@ -110,12 +132,29 @@ thread_local! {
     /// # Description
     ///
     /// Shutdown flag, set to true when the vCPU thread receives a shutdown signal.
-    /// This will prevent the vCPU from entering KVM_RUN again and blocking indefinitely.
+    /// This will prevent the vCPU from entering KVM_RUN again and blocking indefinitely,
+    /// or from waiting indefinitely for a `Resume` command while paused.
     ///
     /// This variable must be thread-safe to enable multiple VMM instances to co-exist in the same
     /// process.
     ///
     static SHUTDOWN: AtomicBool = const { AtomicBool::new(false) };
+}
+
+//==================================================================================================
+// Enums
+//==================================================================================================
+
+///
+/// # Description
+///
+/// An enumeration of the cases for exiting the pause loop.
+///
+pub enum VmPauseReturn {
+    /// Exited the loop to resume execution.
+    Resumed,
+    /// Exited the loop to shutdown.
+    ShutdownRequested,
 }
 
 //==================================================================================================
@@ -166,8 +205,12 @@ struct InteriorMicroVmHandle {
 // Types
 //==================================================================================================
 
-pub type StdinFn =
-    dyn FnMut(&Arc<Mutex<Guest>>, &Arc<Mutex<VirtualMemory>>, u32, usize) -> Result<()> + Send;
+pub type ReadStdinInputFn = dyn FnMut(usize) -> Result<Message> + Send;
+
+pub type DeliverToStdinFn =
+    dyn FnMut(&Arc<Mutex<Guest>>, &Arc<Mutex<VirtualMemory>>, u32, Message) -> Result<()> + Send;
+
+pub type GetStdinCounterFn = dyn Fn() -> usize + Send;
 
 pub type StdoutFn = dyn FnMut(&Arc<Mutex<VirtualMemory>>, u32) -> Result<()> + Send;
 
@@ -254,8 +297,15 @@ impl Vmm {
 
         let vcpu: Arc<Mutex<VirtualProcessor>> = Arc::new(Mutex::new(vcpu));
 
-        let emulator: Emulator =
-            Emulator::new(guest.clone(), vmem.clone(), args.input, args.output, args.stderr)?;
+        let emulator: Emulator = Emulator::new(
+            guest.clone(),
+            vmem.clone(),
+            args.read_input,
+            args.deliver_input,
+            args.get_stdin_counter,
+            args.output,
+            args.stderr,
+        )?;
 
         Ok(Self {
             guest,
@@ -330,7 +380,7 @@ impl Vmm {
         loop {
             // Check shutdown flag before entering KVM_RUN, and blocking indefinitely.
             if SHUTDOWN.with(|shutdown| shutdown.load(Ordering::SeqCst)) {
-                let exit_status: u16 = 0;
+                let exit_status: u16 = EXIT_SUCCESS;
                 Handle::current().block_on(self.handle_shutdown(exit_status));
                 break Ok(exit_status);
             }
@@ -359,8 +409,21 @@ impl Vmm {
 
                             break Ok(exit_status);
                         } else {
-                            Handle::current().block_on(self.handle_pause())?;
-                            trace!("VMM resumed");
+                            match Handle::current().block_on(self.handle_pause()) {
+                                Ok(pause_return) => match pause_return {
+                                    VmPauseReturn::Resumed => trace!("VMM resumed"),
+                                    VmPauseReturn::ShutdownRequested => {
+                                        let exit_status: u16 = EXIT_SUCCESS;
+                                        Handle::current()
+                                            .block_on(self.handle_shutdown(exit_status));
+                                        break Ok(exit_status);
+                                    },
+                                },
+                                Err(error) => {
+                                    error!("run(): failed to handle pause: {error:?}");
+                                    return Err(error);
+                                },
+                            }
                         }
                     }
                 },
@@ -444,28 +507,27 @@ impl Vmm {
     ///
     /// Returns the filepath to the virtual memory snapshot and the kvm snapshot.
     ///
-    fn make_snapshot_paths(filepath: &str) -> (PathBuf, PathBuf) {
+    fn make_snapshot_paths(filepath: &str) -> PathBuf {
         let snapshots_dir: &Path = Path::new("snapshots");
 
         let stem: &OsStr = Path::new(filepath)
             .file_stem()
-            .unwrap_or(OsStr::new("default"));
+            .unwrap_or(OsStr::new(DEFAULT_SNAPSHOT_FILENAME));
 
-        let vmem_filepath: PathBuf = snapshots_dir.join(stem).with_extension("vmem");
-        let kvm_filepath: PathBuf = snapshots_dir.join(stem).with_extension("kvm.json");
-        (vmem_filepath, kvm_filepath)
+        snapshots_dir.join(stem)
     }
 
     ///
     /// # Description
     ///
-    /// Acknowledges a pause request and waits for the next command, either `Resume` or `CreateSnapshot`.
+    /// Acknowledges a pause request and waits for the next command, either `Resume` or
+    /// `CreateSnapshot`.
     ///
     /// # Returns
     ///
-    /// Upon success, return empty. Otherwise, returns an error.
+    /// Upon success, returns an enum specifying why it exited the loop. Otherwise, returns an error.
     ///
-    async fn handle_pause(&mut self) -> Result<()> {
+    async fn handle_pause(&mut self) -> Result<VmPauseReturn> {
         self.inner
             .lock()
             .await
@@ -473,19 +535,85 @@ impl Vmm {
             .send(VcpuControlResponse::Paused)
             .await?;
 
-        match self.inner.lock().await.control_rx.recv().await {
-            Some(VcpuControlCommand::Resume) => Ok(()),
-            Some(VcpuControlCommand::CreateSnapshot(filepath)) => {
-                self.handle_create_snapshot(filepath).await?;
-                Ok(())
-            },
-            // NOTE: Should we add an option for shutting down? Like so:
-            // Some(VcpuControlCommand::Shutdown) => self.vcpu.poweroff(0),
-            None => {
-                let reason: String = "the vmm has disconnected".to_string();
-                error!("run(): {reason}");
-                anyhow::bail!(reason)
-            },
+        let (mut local_snapshot, mut channel_snapshot) = (false, false);
+        // We should not exit this loop when creating a snapshot.
+        loop {
+            tokio::select! {
+                cmd = async {
+                    self.inner.lock().await.control_rx.recv().await
+                } => {
+                    match cmd {
+                        Some(VcpuControlCommand::Resume) => {
+                            // TODO (#1241): if buffered messages exist, we must ingest them as if they were
+                            // in the `input_queue`, writing them to virtual memory.
+                            return Ok(VmPauseReturn::Resumed);
+                        },
+                        Some(VcpuControlCommand::CreateSnapshot) => {
+                            self.handle_create_local_snapshot(DEFAULT_SNAPSHOT_FILENAME.to_string())
+                            .await?;
+                            local_snapshot = true;
+                            if local_snapshot && channel_snapshot {
+                                match self
+                                    .inner
+                                    .lock()
+                                    .await
+                                    .control_tx
+                                    .send(VcpuControlResponse::SnapshotCreated)
+                                    .await
+                                {
+                                    Ok(()) => {
+                                        trace!("handle_create_local_snapshot(): shutdown notification sent to orchestrator");
+                                    },
+                                    Err(error) => {
+                                        let reason: String = format!("failed to notify orchestrator thread (error={error:?})",);
+                                        error!("handle_create_local_snapshot(): {reason}");
+                                        anyhow::bail!(reason)
+                                    },
+                                }
+                            }
+                        },
+                        Some(VcpuControlCommand::SystemVmCounter) => {
+                            // TODO: pass SystemVmCounter instead of 0.
+                            self.handle_create_channel_snapshot(0, DEFAULT_SNAPSHOT_FILENAME.to_string())
+                            .await?;
+                            channel_snapshot = true;
+                            if local_snapshot && channel_snapshot {
+                                match self
+                                    .inner
+                                    .lock()
+                                    .await
+                                    .control_tx
+                                    .send(VcpuControlResponse::SnapshotCreated)
+                                    .await
+                                {
+                                    Ok(()) => {
+                                        trace!("handle_create_local_snapshot(): shutdown notification sent to orchestrator");
+                                    },
+                                    Err(error) => {
+                                        let reason: String = format!("failed to notify orchestrator thread (error={error:?})",);
+                                        error!("handle_create_local_snapshot(): {reason}");
+                                        anyhow::bail!(reason)
+                                    },
+                                }
+
+                            }
+                        },
+                        None => {
+                            let reason: String = "the vmm has disconnected".to_string();
+                            error!("handle_pause(): {reason}");
+                            anyhow::bail!(reason)
+                        },
+                    }
+                }
+                // Check shutdown flag for exiting the loop.
+                _ = async {
+                    while !SHUTDOWN.with(|s| s.load(Ordering::SeqCst)) {
+                        tokio::time::sleep(SHUTDOWN_TIMEOUT / TIMEOUT_TOLERANCE).await;
+                    }
+                } => {
+                    return Ok(VmPauseReturn::ShutdownRequested);
+                }
+            }
         }
     }
 
@@ -526,17 +654,9 @@ impl Vmm {
         }
     }
 
-    async fn handle_create_snapshot(&self, filepath: String) -> Result<()> {
-        match self.create_snapshot(filepath).await {
-            Ok(()) => {
-                self.inner
-                    .lock()
-                    .await
-                    .control_tx
-                    .send(VcpuControlResponse::SnapshotCreated)
-                    .await?;
-                Ok(())
-            },
+    async fn handle_create_local_snapshot(&self, filepath: String) -> Result<()> {
+        match self.create_local_snapshot(filepath).await {
+            Ok(()) => Ok(()),
             Err(error) => {
                 self.inner
                     .lock()
@@ -544,7 +664,7 @@ impl Vmm {
                     .control_tx
                     .send(VcpuControlResponse::SnapshotCreationFailed)
                     .await?;
-                error!("run(): failed to create snapshot: {error:?}");
+                error!("handle_create_channel_snapshot(): failed to create snapshot: {error:?}");
                 Err(error)
             },
         }
@@ -563,8 +683,11 @@ impl Vmm {
     ///
     /// Upon success, returns empty. Otherwise, returns an error.
     ///
-    pub async fn create_snapshot(&self, filepath: String) -> Result<()> {
-        let (vmem_filepath, kvm_filepath) = Self::make_snapshot_paths(&filepath);
+    pub async fn create_local_snapshot(&self, filepath: String) -> Result<()> {
+        // 1) Save files.
+        let base_filepath: PathBuf = Self::make_snapshot_paths(&filepath);
+        let vmem_filepath: PathBuf = base_filepath.with_extension(VMEM_EXTENSION);
+        let kvm_filepath: PathBuf = base_filepath.with_extension(KVM_EXTENSION);
 
         if let Err(e) = self.vmem.lock().await.save_snapshot(&vmem_filepath) {
             let reason: String = format!("failed creating virtual memory snapshot (error={e:?})");
@@ -595,9 +718,71 @@ impl Vmm {
             Err(e) => {
                 let reason: String = format!("failed serializing kvm snapshot (error={e:?})",);
                 error!("create_snapshot(): {reason}");
-                anyhow::bail!(reason)
+                anyhow::bail!(reason);
             },
         }
+    }
+
+    async fn handle_create_channel_snapshot(&self, counter: usize, filepath: String) -> Result<()> {
+        match self.create_channel_snapshot(counter, filepath).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.inner
+                    .lock()
+                    .await
+                    .control_tx
+                    .send(VcpuControlResponse::SnapshotCreationFailed)
+                    .await?;
+                error!("handle_create_channel_snapshot(): failed to create snapshot: {error:?}");
+                Err(error)
+            },
+        }
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Saves into a file Linux daemon's messages that didn't get stored in the virtual memory.
+    ///
+    /// # Parameters
+    ///
+    /// - `counter`: The count of messages sent by the system VM.
+    /// - `filepath`: Path to the executable file.
+    ///
+    /// # Returns
+    ///
+    /// Upon success, returns empty. Otherwise, returns an error.
+    ///
+    pub async fn create_channel_snapshot(&self, counter: usize, filepath: String) -> Result<()> {
+        // Drain messages to buffer.
+        // TODO: log error
+        self.inner.lock().await.emulator.buffer_messages(counter)?;
+
+        // Save the buffer to a file.
+        let locked_inner: MutexGuard<'_, InteriorMicroVmHandle> = self.inner.lock().await;
+        if let Some(buffer) = locked_inner.emulator.get_buffer() {
+            let channel_filepath: PathBuf =
+                Self::make_snapshot_paths(&filepath).with_extension(CHAN_EXTENSION);
+            let mut file: File = File::create(channel_filepath)?;
+            match ::serde_cbor::to_vec(&buffer) {
+                Ok(buffer) => {
+                    if let Err(e) = file.write_all(&buffer) {
+                        let reason: String =
+                            format!("failed writing channel snapshot (error={e:?})",);
+                        error!("create_channel_snapshot(): {reason}");
+                        anyhow::bail!(reason)
+                    }
+                    trace!("wrote {} bytes to the snapshot file", buffer.len());
+                },
+                Err(e) => {
+                    let reason: String =
+                        format!("failed serializing channel snapshot (error={e:?})",);
+                    error!("create_channel_snapshot(): {reason}");
+                    anyhow::bail!(reason);
+                },
+            }
+        }
+        Ok(())
     }
 
     ///
@@ -614,7 +799,9 @@ impl Vmm {
     /// Upon success, returns empty. Otherwise, returns an error.
     ///
     pub async fn load_snapshot(&self, filepath: String) -> Result<()> {
-        let (vmem_filepath, kvm_filepath) = Self::make_snapshot_paths(&filepath);
+        let base_filepath: PathBuf = Self::make_snapshot_paths(&filepath);
+        let vmem_filepath: PathBuf = base_filepath.with_extension(VMEM_EXTENSION);
+        let kvm_filepath: PathBuf = base_filepath.with_extension(KVM_EXTENSION);
 
         if let Err(e) = self.vmem.lock().await.load_snapshot(&vmem_filepath) {
             let reason: String = format!("failed loading virtual memory snapshot (error={e:?})");

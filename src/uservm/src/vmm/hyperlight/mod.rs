@@ -326,8 +326,10 @@ impl Vmm {
 
         // Create a closure for VmbusRead that matches the expected signature
         // NOTE: input function is FnMut, so we must keep it mutable when captured.
-        let mut input_fn: Box<StdinFn> = args.input;
-        sandbox.register("VmbusRead", move || -> Vec<u8> { input_fn().unwrap_or_default() })?;
+        let (mut read_input_fn, mut deliver_input_fn) = args.input;
+        sandbox.register("VmbusRead", move || -> Vec<u8> {
+            deliver_input_fn(read_input_fn()).unwrap_or_default()
+        })?;
 
         Ok(Self {
             vmem,

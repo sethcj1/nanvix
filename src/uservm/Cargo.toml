@@ -27,6 +27,7 @@ control-plane-api = { workspace = true }
 hyperlight-host = { workspace = true, optional = true }
 profiler = { workspace = true, features = ["auto-calibrate"] }
 serde = { workspace = true, features = ["derive"] }
+serde-big-array = { workspace = true }
 static_assert = { workspace = true }
 sys = { workspace = true }
 syscall = { workspace = true }

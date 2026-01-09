@@ -23,7 +23,7 @@ use ::core::{
 ///
 /// Type that describes what the message is about.
 ///
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq, serde::Serialize)]
 #[repr(u8)]
 pub enum MessageType {
     /// The message encodes information about an interrupt that occurred.

@@ -35,7 +35,9 @@ pub struct MicroVmArgs {
     pub initrd_filename: Option<String>,
     pub initrd_args: Option<String>,
     pub ramfs_filename: Option<String>,
-    pub input: Box<StdinFn>,
+    pub read_input: Box<ReadStdinInputFn>,
+    pub deliver_input: Box<DeliverToStdinFn>,
+    pub get_stdin_counter: Box<GetStdinCounterFn>,
     pub output: Box<StdoutFn>,
     pub stderr: Box<StderrFn>,
 }

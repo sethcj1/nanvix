@@ -6,8 +6,10 @@
 //==================================================================================================
 
 use crate::vmm::{
+    DeliverToStdinFn,
+    GetStdinCounterFn,
+    ReadStdinInputFn,
     StderrFn,
-    StdinFn,
     StdoutFn,
     guest::Guest,
     kvm::pmio::{
@@ -21,6 +23,7 @@ use ::std::{
     io::Write,
     sync::Arc,
 };
+use ::sys::ipc::Message;
 use ::syslog::{
     error,
     trace,
@@ -42,8 +45,14 @@ pub struct Emulator {
     guest: Arc<Mutex<Guest>>,
     /// Virtual memory of the guest.
     vmem: Arc<Mutex<VirtualMemory>>,
-    /// Function used for emulating reads from standard input.
-    stdin_fn: Box<StdinFn>,
+    /// Function used for receiving messages destined to standard input.
+    read_stdin_input_fn: Box<ReadStdinInputFn>,
+    /// Function used for delivering messages to standard input.
+    deliver_to_stdin_fn: Box<DeliverToStdinFn>,
+    /// Function used to read the count of messages received from the memory thread.
+    get_stdin_counter: Box<GetStdinCounterFn>,
+    /// Buffer for storing messages for snapshots.
+    stdin_buffer: Option<Vec<Message>>,
     /// Function used for emulating writes to standard output.
     stdout_fn: Box<StdoutFn>,
     /// Function used for emulating writs to standard error.
@@ -76,7 +85,9 @@ impl Emulator {
     pub fn new(
         guest: Arc<Mutex<Guest>>,
         vmem: Arc<Mutex<VirtualMemory>>,
-        stdin_fn: Box<StdinFn>,
+        read_stdin_input_fn: Box<ReadStdinInputFn>,
+        deliver_to_stdin_fn: Box<DeliverToStdinFn>,
+        get_stdin_counter: Box<GetStdinCounterFn>,
         stdout_fn: Box<StdoutFn>,
         stderr_fn: Box<StderrFn>,
     ) -> Result<Self> {
@@ -84,7 +95,10 @@ impl Emulator {
         Ok(Self {
             guest,
             vmem,
-            stdin_fn,
+            read_stdin_input_fn,
+            deliver_to_stdin_fn,
+            get_stdin_counter,
+            stdin_buffer: None,
             stdout_fn,
             stderr_fn,
         })
@@ -143,7 +157,8 @@ impl Emulator {
                 },
                 // Read from standard input.
                 ::config::microvm::DEFAULT_STDIN_PORT => {
-                    (self.stdin_fn)(&self.guest, &self.vmem, *data, width.into())?;
+                    let msg: Message = (self.read_stdin_input_fn)(width.into())?;
+                    (self.deliver_to_stdin_fn)(&self.guest, &self.vmem, *data, msg)?;
                 },
                 // Write to the virtual machine monitor port.
                 ::config::microvm::DEFAULT_VMM_PORT => {
@@ -171,5 +186,50 @@ impl Emulator {
         }
 
         Ok(None)
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Store messages in the buffer until the number of received messages matches the counter.
+    ///
+    /// # Parameters
+    ///
+    /// - `counter`: Count that must be matched to the received messages counter.
+    ///
+    /// # Returns
+    ///
+    /// Upon successful completion, this method returns empty. Otherwise, it returns an error.
+    ///
+    pub fn buffer_messages(&mut self, counter: usize) -> Result<()> {
+        // TODO: make counters accessible.
+        let outstanding_messages: usize = counter - (self.get_stdin_counter)();
+        if outstanding_messages > 0 {
+            let mut buffer: Vec<Message> = Vec::with_capacity(outstanding_messages);
+            // TODO: figure out how to get `width`.
+            let width = 0;
+            for _ in 0..outstanding_messages {
+                // TODO: log error.
+                buffer.push((self.read_stdin_input_fn)(width)?);
+            }
+            self.stdin_buffer = Some(buffer);
+        }
+        Ok(())
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Gets an immutable reference to the message buffer.
+    ///
+    /// # Returns
+    ///
+    /// An Option with an immutable reference to the message buffer.
+    ///
+    pub fn get_buffer(&self) -> Option<&Vec<Message>> {
+        match &self.stdin_buffer {
+            Some(vec) => Some(vec),
+            None => None,
+        }
     }
 }

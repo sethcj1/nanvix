@@ -61,6 +61,18 @@ use ::syslog::error;
 pub enum NanvixdCommand {
     /// Shutdown.
     Shutdown,
+    /// Pause.
+    Pause,
+    /// CreateSnapshot.
+    CreateSnapshot,
+    /// Resume.
+    Resume,
+    /// LoadSnapshot.
+    LoadSnapshot,
+    /// Start.
+    Start,
+    /// Counter with how many messages linuxd has sent to the user VM.
+    SystemVmCounter, // TODO: add usize for counter
 }
 
 ///

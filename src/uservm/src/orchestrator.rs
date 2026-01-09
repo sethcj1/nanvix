@@ -31,7 +31,6 @@ use ::tokio::{
     task::JoinHandle,
     time::{
         Duration,
-        Instant,
         timeout,
     },
 };
@@ -90,8 +89,6 @@ pub struct Orchestrator {
     pause_microvm: Box<PauseFn>,
     /// Callback function to erase a pause request from the kernel's memory.
     resume_microvm: Box<ResumeFn>,
-    /// Callback function to create a snapshot.
-    _create_snapshot: Box<CreateSnapshotFn>,
     /// Callback function to load a snapshot.
     load_snapshot: Box<LoadSnapshotFn>,
 }
@@ -124,13 +121,14 @@ enum State {
 ///
 #[derive(PartialEq)]
 pub enum IoControlCommand {
-    _StartMicroVm,
-    _LoadSnapshotAndRun,
-    _PauseMicroVm,
-    _CreateSnapshot(String),
-    _ResumeMicroVm,
-    LinuxDaemonFlushed,
+    StartMicroVm,
+    LoadSnapshot,
+    Pause,
+    CreateSnapshot,
+    Resume,
     Shutdown,
+    // Contains the count of messages that must be present in the snapshot.
+    SystemVmCounter, // TODO: hold usize.
 }
 
 ///
@@ -142,8 +140,6 @@ pub enum IoControlCommand {
 pub enum IoControlResponse {
     MicroVmPaused,
     SnapshotCreated,
-    FlushOutput,
-    FlushInput,
     Shutdown,
 }
 
@@ -172,8 +168,9 @@ pub enum MemoryControlResponse {}
 ///
 #[derive(PartialEq)]
 pub enum VcpuControlCommand {
-    CreateSnapshot(String),
+    CreateSnapshot,
     Resume,
+    SystemVmCounter, // TODO: hold usize.
 }
 
 ///
@@ -206,7 +203,6 @@ impl Orchestrator {
         vcpu_control_tx: Sender<VcpuControlCommand>,
         pause_microvm: Box<PauseFn>,
         resume_microvm: Box<ResumeFn>,
-        create_snapshot: Box<CreateSnapshotFn>,
         load_snapshot: Box<LoadSnapshotFn>,
     ) -> Self {
         Self {
@@ -220,7 +216,6 @@ impl Orchestrator {
             vcpu_control_tx,
             pause_microvm,
             resume_microvm,
-            _create_snapshot: create_snapshot,
             load_snapshot,
         }
     }
@@ -386,7 +381,7 @@ impl Orchestrator {
         command: IoControlCommand,
     ) -> Result<ControlFlow<()>> {
         match command {
-            IoControlCommand::_StartMicroVm => {
+            IoControlCommand::StartMicroVm => {
                 if self.state == State::PreBoot {
                     // TODO: separate starting logic from `spawn()` and put it here
                     // This only makes sense when snapshots can already be loaded https://github.com/nanvix/nanvix/issues/948
@@ -395,96 +390,51 @@ impl Orchestrator {
                 }
                 Ok(Continue(()))
             },
-            IoControlCommand::_LoadSnapshotAndRun => {
+            IoControlCommand::LoadSnapshot => {
                 if self.state == State::PreBoot {
                     if let Err(e) = (self.load_snapshot)().await {
                         let reason: String =
-                            format!("LoadSnapshotAndRun: failed to load snapshot: {e:?}");
-                        error!("handle_command(): {reason}");
-                        anyhow::bail!(reason);
-                    }
-                    trace!("State: PreBoot -> Paused");
-
-                    // The Linux daemon should send messages to PreBoot VMMs by default,
-                    // so there's no need to tell it to resume sending messages.
-
-                    if let Err(e) = self.resume_protocol().await {
-                        let reason: String =
-                            format!("LoadSnapshotAndRun: failed to resume microvm: {e:?}");
+                            format!("LoadSnapshot: failed to load snapshot: {e:?}");
                         error!("try_receive_from_io_thread(): {reason}");
                         anyhow::bail!(reason);
                     }
+                    self.state = State::Paused;
+                    trace!("State: PreBoot -> Paused");
                 }
                 Ok(Continue(()))
             },
-            IoControlCommand::_PauseMicroVm => {
+            IoControlCommand::Pause => {
                 if self.state == State::Running
-                    && let Err(e) = self.pause_protocol().await
+                    && let Err(e) = (self.pause_microvm)().await
                 {
-                    let reason: String = format!("PauseMicroVm: failed to pause microvm: {e:?}");
+                    let reason: String = format!("Pause: failed to pause microvm: {e:?}");
                     error!("try_receive_from_io_thread(): {reason}");
                     anyhow::bail!(reason);
                 }
                 Ok(Continue(()))
             },
-            IoControlCommand::_CreateSnapshot(filepath) => {
-                if self.state == State::Paused {
-                    if let Err(error) = self
+            IoControlCommand::CreateSnapshot => {
+                if self.state == State::Paused
+                    && let Err(e) = self
                         .vcpu_control_tx
-                        .send(VcpuControlCommand::CreateSnapshot(filepath))
+                        .send(VcpuControlCommand::CreateSnapshot)
                         .await
-                    {
-                        let reason: String = format!(
-                            "CreateSnapshot: failed to send CreateSnapshot command to vCPU: \
-                             {error:?}"
-                        );
-                        error!("try_receive_from_io_thread(): {reason}");
-                        anyhow::bail!(reason);
-                    }
-
-                    match self.vcpu_control_rx.recv().await {
-                        Some(VcpuControlResponse::SnapshotCreated) => {
-                            trace!("Snapshot created");
-                        },
-                        Some(VcpuControlResponse::SnapshotCreationFailed) => {
-                            let reason: String =
-                                "vCPU reported snapshot creation failure".to_string();
-                            error!("try_receive_from_io_thread(): {reason}");
-                            anyhow::bail!(reason);
-                        },
-                        Some(other) => {
-                            let reason: String = format!(
-                                "unexpected vCPU response during snapshot creation: {other:?}"
-                            );
-                            error!("try_receive_from_io_thread(): {reason}");
-                            anyhow::bail!(reason);
-                        },
-                        None => {
-                            let reason: String =
-                                "disconnected from the vCPU control response channel".to_string();
-                            error!("try_receive_from_io_thread(): {reason}");
-                            anyhow::bail!(reason);
-                        },
-                    }
+                {
+                    let reason: String =
+                        format!("CreateSnapshot: failed to create snapshot: {e:?}");
+                    error!("try_receive_from_io_thread(): {reason}");
+                    anyhow::bail!(reason);
                 }
                 Ok(Continue(()))
             },
-            IoControlCommand::_ResumeMicroVm => {
-                if self.state == State::Paused {
-                    // TODO: tell linuxd it's fine to send more messages https://github.com/nanvix/nanvix/issues/945
-                    if let Err(error) = self.resume_protocol().await {
-                        let reason: String =
-                            format!("ResumeMicroVm: failed to resume microvm: {error:?}");
-                        error!("try_receive_from_io_thread(): {reason}");
-                        anyhow::bail!(reason);
-                    }
+            IoControlCommand::Resume => {
+                if self.state == State::Paused
+                    && let Err(error) = self.resume_protocol().await
+                {
+                    let reason: String = format!("Resume: failed to resume microvm: {error:?}");
+                    error!("try_receive_from_io_thread(): {reason}");
+                    anyhow::bail!(reason);
                 }
-                Ok(Continue(()))
-            },
-            IoControlCommand::LinuxDaemonFlushed => {
-                // NOTE: this will be unreachable once the communication is fully implemented
-                // `LinuxDaemonFlushed` should only be sent in the middle of `pause_protocol`.
-                // In fact, it should already be unreachable, but it cannot be tested ATM.
                 Ok(Continue(()))
             },
             IoControlCommand::Shutdown => {
@@ -520,6 +470,20 @@ impl Orchestrator {
                     }
                 }
             },
+            IoControlCommand::SystemVmCounter => {
+                if self.state == State::Paused
+                    && let Err(e) = self
+                        .vcpu_control_tx
+                        .send(VcpuControlCommand::SystemVmCounter) // TODO: pass counter
+                        .await
+                {
+                    let reason: String =
+                        format!("SystemVmCounter: failed to create channel snapshot: {e:?}");
+                    error!("try_receive_from_io_thread(): {reason}");
+                    anyhow::bail!(reason);
+                }
+                Ok(Continue(()))
+            },
         }
     }
 
@@ -529,28 +493,40 @@ impl Orchestrator {
     ) -> Result<ControlFlow<()>> {
         match control_response {
             VcpuControlResponse::Paused => {
-                let reason: String =
-                    "paused command should only be received during the pause protocol".to_string();
-                error!("{reason}");
-                Err(anyhow::anyhow!(reason))
+                self.state = State::Paused;
+                trace!("State: Running -> Paused");
+                self.io_control_tx
+                    .send(IoControlResponse::MicroVmPaused)
+                    .await?;
+                // TODO: log error
+                Ok(Continue(()))
             },
-
             VcpuControlResponse::Shutdown => {
                 info!("try_receive_from_vcpu(): vCPU shutdown");
                 Ok(Break(()))
             },
             VcpuControlResponse::SnapshotCreated => {
-                let reason: String =
-                    "SnapshotCreated should only be received during snapshot creation".to_string();
-                error!("{reason}");
-                Err(anyhow::anyhow!(reason))
+                // Receiving from the vCPU means it has saved the local state and the channel state
+                // as files.
+                trace!("Snapshot created");
+                if let Err(error) = self
+                    .io_control_tx
+                    .send(IoControlResponse::SnapshotCreated)
+                    .await
+                {
+                    let reason: String = format!(
+                        "CreateSnapshot: failed to send SnapshotCreated response to I/O thread: \
+                         {error:?}"
+                    );
+                    error!("try_receive_from_vcpu(): {reason}");
+                    anyhow::bail!(reason);
+                }
+                Ok(Continue(()))
             },
             VcpuControlResponse::SnapshotCreationFailed => {
-                let reason: String = "SnapshotCreationFailed should only be received during \
-                                      snapshot creation"
-                    .to_string();
-                error!("{reason}");
-                Err(anyhow::anyhow!(reason))
+                let reason: String = "vCPU reported snapshot creation failure".to_string();
+                error!("try_receive_from_vcpu(): {reason}");
+                anyhow::bail!(reason);
             },
             VcpuControlResponse::Tid(_) => {
                 let reason: String = "The tid is only sent when the vCPU thread is spawned. \
@@ -566,104 +542,6 @@ impl Orchestrator {
     ///
     /// # Description
     ///
-    /// Attempts to pause the execution of the MicroVM and the communication with the Linux daemon.
-    ///
-    /// # Returns
-    ///
-    /// Upon success, empty is returned. Otherwise, an error is returned.
-    ///
-    async fn pause_protocol(&mut self) -> Result<()> {
-        // TODO: tell linuxd to flush (Running -> Flushing) https://github.com/nanvix/nanvix/issues/945
-        (self.pause_microvm)().await?;
-        // Wait for the MicroVM to confirm it has paused without busy spinning.
-        let start: Instant = Instant::now();
-        let warn_interval: Duration = Duration::from_millis(TIMEOUT_WARNING_INTERVAL_IN_MS as u64);
-        loop {
-            match timeout(warn_interval, self.vcpu_control_rx.recv()).await {
-                Ok(Some(command)) => {
-                    if command == VcpuControlResponse::Paused {
-                        break;
-                    } else {
-                        let reason: String = "during the pause protocol we only expect a `Paused` \
-                                              command from the vCPU"
-                            .to_string();
-                        error!("pause_protocol(): {reason}");
-                        anyhow::bail!(reason)
-                    }
-                },
-                Ok(None) => {
-                    let reason: String = "the vcpu control channel closed".to_string();
-                    error!("pause_protocol(): {reason}");
-                    anyhow::bail!(reason)
-                },
-                Err(_error) => {
-                    // Timeout elapsed; log progressively.
-                    let elapsed_ms: usize = start.elapsed().as_millis() as usize;
-                    warn!(
-                        "pause_protocol(): {}ms have passed waiting for `Paused` message from vCPU",
-                        elapsed_ms
-                    );
-                    continue;
-                },
-            }
-        }
-        trace!("MicroVM paused");
-        // Flush output to linuxd
-        self.io_control_tx
-            .send(IoControlResponse::FlushOutput)
-            .await?;
-        // TODO: tell linuxd to stop sending messages (Flushing -> Paused) https://github.com/nanvix/nanvix/issues/945
-        // TODO: get a response from linuxd https://github.com/nanvix/nanvix/issues/945
-        self.io_control_tx
-            .send(IoControlResponse::FlushInput)
-            .await?;
-        self.receive_linux_daemon_flushed().await?;
-        self.state = State::Paused;
-        trace!("State: Running -> Paused");
-        self.io_control_tx
-            .send(IoControlResponse::MicroVmPaused)
-            .await?;
-        Ok(())
-    }
-
-    ///
-    /// # Description
-    ///
-    /// Attempts to receive a `LinuxDaemonFlushed` message from the control input.
-    ///
-    /// # Returns
-    ///
-    /// Upon success, empty is returned. Otherwise, an error is returned instead.
-    ///
-    async fn receive_linux_daemon_flushed(&mut self) -> Result<()> {
-        let start: Instant = Instant::now();
-        let warn_interval: Duration = Duration::from_millis(TIMEOUT_WARNING_INTERVAL_IN_MS as u64);
-        loop {
-            match timeout(warn_interval, self.io_control_rx.recv()).await {
-                Ok(Some(IoControlCommand::LinuxDaemonFlushed)) => break,
-                Ok(Some(_other)) => {
-                    // Ignore unrelated messages during flushing.
-                    continue;
-                },
-                Ok(None) => {
-                    let reason: String =
-                        "io_control_rx closed while waiting for LinuxDaemonFlushed".to_string();
-                    error!("receive_linux_daemon_flushed(): {reason}");
-                    anyhow::bail!(reason)
-                },
-                Err(_) => {
-                    let elapsed_ms: usize = start.elapsed().as_millis() as usize;
-                    warn!("{}ms have passed waiting for `LinuxDaemonFlushed`", elapsed_ms);
-                    continue;
-                },
-            }
-        }
-        Ok(())
-    }
-
-    ///
-    /// # Description
-    ///
     /// Attempts to resume execution of a paused MicroVM.
     ///
     /// # Returns
@@ -673,7 +551,7 @@ impl Orchestrator {
     async fn resume_protocol(&mut self) -> Result<()> {
         // Write to the kernel a pause is no longer requested.
         (self.resume_microvm)().await?;
-        // Tell microvm to resume
+        // Tell microvm to resume.
         self.vcpu_control_tx
             .send(VcpuControlCommand::Resume)
             .await?;
@@ -768,13 +646,6 @@ mod tests {
                     Ok(())
                 })
             }),
-            Box::new(move || {
-                let flag = snapshot_flag.clone();
-                Box::pin(async move {
-                    flag.store(true, Ordering::SeqCst);
-                    Ok(())
-                })
-            }),
         );
 
         Harness {
@@ -828,35 +699,35 @@ mod tests {
         let handle: JoinHandle<Result<()>> = h.orchestrator.spawn();
 
         // Move to Running state.
-        h.io_cmd_tx.send(IoControlCommand::_StartMicroVm).await?;
+        h.io_cmd_tx
+            .send(IoControlCommand::StartMicroVm)
+            .await
+            .expect("send StartMicroVm");
         // Request pause.
-        h.io_cmd_tx.send(IoControlCommand::_PauseMicroVm).await?;
+        h.io_cmd_tx
+            .send(IoControlCommand::Pause)
+            .await
+            .expect("send Pause");
 
-        // Simulate vCPU acknowledging pause and linux daemon flush.
+        // Simulate vCPU acknowledging pause.
         let vcpu_resp_tx_clone: mpsc::Sender<VcpuControlResponse> = h.vcpu_resp_tx.clone();
         let io_cmd_tx_clone: mpsc::Sender<IoControlCommand> = h.io_cmd_tx.clone();
         tokio::spawn(async move {
             // Allow orchestrator to enter pause_protocol loop.
             sleep(Duration::from_millis(5)).await;
             let _ = vcpu_resp_tx_clone.send(VcpuControlResponse::Paused).await;
-            // Allow orchestrator to send FlushOutput & FlushInput, then provide LinuxDaemonFlushed.
-            sleep(Duration::from_millis(5)).await;
-            let _ = io_cmd_tx_clone
-                .send(IoControlCommand::LinuxDaemonFlushed)
-                .await;
         });
 
-        // Expect FlushOutput, FlushInput, MicroVmPaused in order.
-        let r1 = recv_io_resp(&mut h.io_resp_rx).await;
-        assert!(matches!(r1, IoControlResponse::FlushOutput));
-        let r2 = recv_io_resp(&mut h.io_resp_rx).await;
-        assert!(matches!(r2, IoControlResponse::FlushInput));
-        let r3 = recv_io_resp(&mut h.io_resp_rx).await;
-        assert!(matches!(r3, IoControlResponse::MicroVmPaused));
+        // Expect MicroVmPaused.
+        let r = recv_io_resp(&mut h.io_resp_rx).await;
+        assert!(matches!(r, IoControlResponse::MicroVmPaused));
         assert!(h.pause_called.load(Ordering::SeqCst));
 
         // Resume.
-        h.io_cmd_tx.send(IoControlCommand::_ResumeMicroVm).await?;
+        h.io_cmd_tx
+            .send(IoControlCommand::Resume)
+            .await
+            .expect("send Resume");
         // Expect a Resume command sent to vCPU thread.
         let resume_cmd: VcpuControlCommand =
             timeout(Duration::from_millis(500), h.vcpu_cmd_rx.recv())
@@ -866,7 +737,10 @@ mod tests {
         assert!(h.resume_called.load(Ordering::SeqCst));
 
         // Now shut everything down.
-        h.vcpu_resp_tx.send(VcpuControlResponse::Shutdown).await?;
+        h.vcpu_resp_tx
+            .send(VcpuControlResponse::Shutdown)
+            .await
+            .expect("send Shutdown");
         let _mem_cmd = timeout(Duration::from_millis(500), h.mem_cmd_rx.recv()).await?;
         let _shutdown_resp = recv_io_resp(&mut h.io_resp_rx).await; // Shutdown
 
