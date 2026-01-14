@@ -78,3 +78,48 @@ To build Nanvix using your local toolchain and default build parameters, run:
 ```bash
 make all
 ```
+
+## Verus Formal Verification
+
+Nanvix integrates the [Verus](https://www.verus-lang.org/) toolchain via `make verify`. The target invokes `cargo verus verify` for the same crate lists that drive the regular build, so each artifact keeps the exact `RUSTFLAGS`, target JSON files, and feature combinations it already uses.
+
+### Prerequisites
+
+1. Install Verus and ensure `cargo-verus` is available. By default the build looks in `$(HOME)/verus`, but you can override the location by exporting `VERUS_HOME=/path/to/verus`.
+2. Keep the Nanvix toolchain synced; `make verify` reuses the same compiler configuration that `make all` does.
+3. Decide whether you want to narrow the crate set. By default, `make verify` walks the same `ALL_*` lists that the standard build uses (guest staticlibs/rlibs/binaries, kernel, and host libraries/binaries). Override the `VERUS_*` variables only if you want to focus on a subset.
+
+### Selecting crates for verification
+
+- Override any of the `VERUS_*` variables when invoking `make` to limit scope if needed. The helper lists can be interpolated directly:
+
+  ```bash
+  make VERUS_GUEST_RLIBS="proc raw-array" verify
+  make VERUS_KERNEL_PACKAGES="kernel" VERUS_GUEST_RLIBS="$(ALL_GUEST_RUST_LIBS)" verify
+  ```
+
+- Host-side lists run only when `MACHINE` is `microvm` or `hyperlight`; other configurations print a skip message.
+- If every `VERUS_*` list is empty, `make verify` emits a warning but still exits successfully so it can be left in CI even when no crates are ready.
+
+### Authoring guidelines
+
+- Verus replaces large portions of `core`/`std`, so verified modules must import the Verus standard library (`vstd`) inside their `cfg(verus)` sections. The Verus team recommends starting files with `use vstd::prelude::*;` so common items such as `Result`, `Option`, and `Vec` resolve correctly.
+- Factor specification-only code under `#[cfg(verus)]` and keep executable code under the usual configurations so that normal builds remain unaffected.
+- Prefer crate-specific verification flags or feature gates instead of reusing production ones; this keeps proof-only dependencies isolated.
+
+After selecting the crate lists you need, run:
+
+```bash
+make verify
+```
+
+The command exits successfully even when crates have not yet opted into Verus. At the moment you should expect to see the upstream warning:
+
+```
+WARNING: You asked for verification, but cargo did not find any crates that opted into verification.
+      If this is unexpected, try adding this entry to your Cargo.toml file:
+        [package.metadata.verus]
+        verify = true
+```
+
+This warning does not cause the build to fail and will disappear as crates gain the appropriate metadata.
