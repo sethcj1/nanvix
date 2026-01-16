@@ -22,6 +22,10 @@ use ::hyperlight_host::{
     HyperlightError,
     MultiUseSandbox,
     UninitializedSandbox,
+    hyperlight_fs::{
+        HyperlightFSBuilder,
+        HyperlightFSImage,
+    },
     mem::{
         memory_region::MemoryRegionFlags,
         mgr::SandboxMemoryManager,
@@ -295,8 +299,16 @@ impl Vmm {
         })?;
         config.set_stack_size(stack_size_u64);
 
+        // Create Hyperlight filesystem.
+        let fs_image: Arc<HyperlightFSImage> = Arc::new(
+            HyperlightFSBuilder::new()
+                .add_file("README.md", "/")?
+                .build()?,
+        );
+
         // Creates Hyperlight sandbox.
         let mut sandbox: UninitializedSandbox = UninitializedSandbox::new(guest_env, Some(config))?;
+        sandbox.set_hyperlight_fs(fs_image);
         let manager: SandboxMemoryManager<ExclusiveSharedMemory> = sandbox.mgr.clone();
         let vmem: Arc<Mutex<VirtualMemory>> = Arc::new(Mutex::new(VirtualMemory {
             manager: manager.clone(),
