@@ -4,8 +4,9 @@
 //! HTTP client handler for Nanvix Daemon.
 //!
 //! This module implements the HTTP service handler that processes incoming client requests.
-//! It deserializes messages, routes them to appropriate handlers (NEW, KILL), and constructs
-//! JSON responses. The implementation uses Hyper's Service trait for async request handling.
+//! It deserializes messages, routes them to appropriate handlers (NEW, KILL, PAUSE, SNAPSHOT,
+//! RESUME), and constructs JSON responses. The implementation uses Hyper's Service trait for async
+//! request handling.
 
 //==================================================================================================
 // Imports
@@ -258,6 +259,108 @@ impl<T: Send + Sync + Default + 'static> HttpClient<T> {
             },
         }
     }
+
+    ///
+    /// # Description
+    ///
+    /// Handles a PAUSE request to pause an existing sandbox.
+    ///
+    /// This function pauses the sandbox, pausing the associated User VM instance.
+    ///
+    /// # Parameters
+    ///
+    /// - `sandbox_cache`: Shared handle to the sandbox cache.
+    /// - `message`: PAUSE message containing the User VM identifier to pause.
+    ///
+    /// # Returns
+    ///
+    /// On success, returns an acknowledgement for the paused sandbox. On failure, this function
+    /// returns an object that describes the error.
+    ///
+    async fn serve_pause(
+        sandbox_cache: Arc<Mutex<SandboxCache<T>>>,
+        message: &message::Pause,
+    ) -> Result<message::PauseResponse> {
+        let mut locked_sandbox_cache = sandbox_cache.lock().await;
+        match locked_sandbox_cache.pause(message.user_vm_id).await {
+            // TODO: return UserVM exit code.
+            Ok(()) => Ok(message::PauseResponse { pause_code: 0 }),
+            Err(error) => {
+                error!("failed to pause sandbox (user_vm_id={} error={error})", message.user_vm_id,);
+                Err(error)
+            },
+        }
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Handles a SNAPSHOT request to snapshot an existing paused sandbox.
+    ///
+    /// This function creates a distributed snapshot of the User VM instance and messages in flight.
+    ///
+    /// # Parameters
+    ///
+    /// - `sandbox_cache`: Shared handle to the sandbox cache.
+    /// - `message`: SNAPSHOT message containing the User VM identifier to snapshot.
+    ///
+    /// # Returns
+    ///
+    /// On success, returns an acknowledgement for the snapshotted sandbox. On failure, this function
+    /// returns an object that describes the error.
+    ///
+    async fn serve_snapshot(
+        sandbox_cache: Arc<Mutex<SandboxCache<T>>>,
+        message: &message::Snapshot,
+    ) -> Result<message::SnapshotResponse> {
+        let mut locked_sandbox_cache = sandbox_cache.lock().await;
+        match locked_sandbox_cache.snapshot(message.user_vm_id).await {
+            // TODO: return UserVM exit code.
+            Ok(()) => Ok(message::SnapshotResponse { snapshot_code: 0 }),
+            Err(error) => {
+                error!(
+                    "failed to take snapshot from sandbox (user_vm_id={} error={error})",
+                    message.user_vm_id,
+                );
+                Err(error)
+            },
+        }
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Handles a RESUME request to resume an existing paused sandbox.
+    ///
+    /// This function resumes a paused sandbox.
+    ///
+    /// # Parameters
+    ///
+    /// - `sandbox_cache`: Shared handle to the sandbox cache.
+    /// - `message`: RESUME message containing the User VM identifier to resume.
+    ///
+    /// # Returns
+    ///
+    /// On success, returns an acknowledgement for the resumed sandbox. On failure, this function
+    /// returns an object that describes the error.
+    ///
+    async fn serve_resume(
+        sandbox_cache: Arc<Mutex<SandboxCache<T>>>,
+        message: &message::Resume,
+    ) -> Result<message::ResumeResponse> {
+        let mut locked_sandbox_cache = sandbox_cache.lock().await;
+        match locked_sandbox_cache.resume(message.user_vm_id).await {
+            // TODO: return UserVM exit code.
+            Ok(()) => Ok(message::ResumeResponse { resume_code: 0 }),
+            Err(error) => {
+                error!(
+                    "failed to resume sandbox (user_vm_id={} error={error})",
+                    message.user_vm_id,
+                );
+                Err(error)
+            },
+        }
+    }
 }
 
 impl<T: Send + Sync + Default + 'static> Service<Request<Incoming>> for HttpClient<T> {
@@ -360,6 +463,105 @@ impl<T: Send + Sync + Default + 'static> Service<Request<Incoming>> for HttpClie
                             return Ok(Self::error_response(
                                 StatusCode::INTERNAL_SERVER_ERROR,
                                 ErrorCode::KillRequestFailed,
+                                reason,
+                            ));
+                        },
+                    }
+                },
+                MessageType::Pause => {
+                    let msg: message::Pause = match serde_json::from_slice(&body) {
+                        Ok(msg) => msg,
+                        Err(e) => {
+                            let reason: String = format!(
+                                "failed to deserialize PAUSE message (error={e:?}): {body:?}"
+                            );
+                            error!("{reason}");
+                            return Ok(Self::error_response(
+                                StatusCode::BAD_REQUEST,
+                                ErrorCode::InvalidPausePayload,
+                                reason,
+                            ));
+                        },
+                    };
+
+                    debug!("serving PAUSE message:");
+                    debug!("- user vm id: {}", msg.user_vm_id);
+
+                    match Self::serve_pause(sandbox_cache, &msg).await {
+                        Ok(response) => message::MessageResponse::Pause(response),
+                        Err(error) => {
+                            let reason: String =
+                                format!("failed to process PAUSE request: {error}");
+                            error!("{reason}");
+                            return Ok(Self::error_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                ErrorCode::PauseRequestFailed,
+                                reason,
+                            ));
+                        },
+                    }
+                },
+                MessageType::Snapshot => {
+                    let msg: message::Snapshot = match serde_json::from_slice(&body) {
+                        Ok(msg) => msg,
+                        Err(e) => {
+                            let reason: String = format!(
+                                "failed to deserialize SNAPSHOT message (error={e:?}): {body:?}"
+                            );
+                            error!("{reason}");
+                            return Ok(Self::error_response(
+                                StatusCode::BAD_REQUEST,
+                                ErrorCode::InvalidSnapshotPayload,
+                                reason,
+                            ));
+                        },
+                    };
+
+                    debug!("serving SNAPSHOT message:");
+                    debug!("- user vm id: {}", msg.user_vm_id);
+
+                    match Self::serve_snapshot(sandbox_cache, &msg).await {
+                        Ok(response) => message::MessageResponse::Snapshot(response),
+                        Err(error) => {
+                            let reason: String =
+                                format!("failed to process SNAPSHOT request: {error}");
+                            error!("{reason}");
+                            return Ok(Self::error_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                ErrorCode::SnapshotRequestFailed,
+                                reason,
+                            ));
+                        },
+                    }
+                },
+                MessageType::Resume => {
+                    let msg: message::Resume = match serde_json::from_slice(&body) {
+                        Ok(msg) => msg,
+                        Err(e) => {
+                            let reason: String = format!(
+                                "failed to deserialize RESUME message (error={e:?}): {body:?}"
+                            );
+                            error!("{reason}");
+                            return Ok(Self::error_response(
+                                StatusCode::BAD_REQUEST,
+                                ErrorCode::InvalidResumePayload,
+                                reason,
+                            ));
+                        },
+                    };
+
+                    debug!("serving RESUME message:");
+                    debug!("- user vm id: {}", msg.user_vm_id);
+
+                    match Self::serve_resume(sandbox_cache, &msg).await {
+                        Ok(response) => message::MessageResponse::Resume(response),
+                        Err(error) => {
+                            let reason: String =
+                                format!("failed to process RESUME request: {error}");
+                            error!("{reason}");
+                            return Ok(Self::error_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                ErrorCode::ResumeRequestFailed,
                                 reason,
                             ));
                         },

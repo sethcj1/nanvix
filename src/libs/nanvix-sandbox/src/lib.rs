@@ -131,6 +131,7 @@
 mod config;
 mod initialized;
 mod linuxd_args;
+mod paused;
 mod running;
 mod sandbox_config;
 mod uninitialized;
@@ -168,6 +169,7 @@ pub mod tcp_port;
 pub use self::{
     initialized::InitializedSandbox,
     linuxd_args::LinuxDaemonArgs,
+    paused::PausedSandbox,
     running::RunningSandbox,
     sandbox_config::SandboxConfig,
     uninitialized::UninitializedSandbox,

@@ -684,7 +684,6 @@ impl Vmm {
     /// Upon success, returns empty. Otherwise, returns an error.
     ///
     pub async fn create_local_snapshot(&self, filepath: String) -> Result<()> {
-        // 1) Save files.
         let base_filepath: PathBuf = Self::make_snapshot_paths(&filepath);
         let vmem_filepath: PathBuf = base_filepath.with_extension(VMEM_EXTENSION);
         let kvm_filepath: PathBuf = base_filepath.with_extension(KVM_EXTENSION);

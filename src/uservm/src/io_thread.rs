@@ -16,6 +16,8 @@ use ::anyhow::Result;
 use ::control_plane_api::{
     NanvixdCommand,
     NanvixdControlMessage,
+    NanvixdControlResponse,
+    NanvixdResponse,
 };
 use ::std::mem;
 use ::sys::ipc::Message;
@@ -131,10 +133,8 @@ impl IoThread {
         let (mut system_vm_rx, mut system_vm_tx): (SocketStreamReader, SocketStreamWriter) =
             system_vm_stream.split();
         // Split control-plane stream so that we can evolve independent reader/writer tasks.
-        let (mut control_plane_rx, mut _control_plane_tx): (
-            SocketStreamReader,
-            SocketStreamWriter,
-        ) = control_plane_stream.split();
+        let (mut control_plane_rx, mut control_plane_tx): (SocketStreamReader, SocketStreamWriter) =
+            control_plane_stream.split();
 
         loop {
             select! {
@@ -262,6 +262,7 @@ impl IoThread {
                                         // TODO: add error logging.
                                         // TODO: make this message carry the counter.
                                     },
+                                    NanvixdCommand::PauseLinuxd => unreachable!("nanvixd never sends this to the user VM"),
                                 }
                             }
                         },
@@ -278,11 +279,10 @@ impl IoThread {
                         Some(response) => {
                             match response {
                                 IoControlResponse::MicroVmPaused => {
-                                    debug!("microvm pause acknowledged");
-                                    // TODO: send ack to nanvixd.
+                                    send_to_control_plane(&mut control_plane_tx, NanvixdResponse::Paused).await?;
                                 },
                                 IoControlResponse::SnapshotCreated => {
-                                    debug!("snapshot created");
+                                    send_to_control_plane(&mut control_plane_tx, NanvixdResponse::SnapshotCreated).await?;
                                 },
                                 IoControlResponse::Shutdown => {
                                     debug!(
@@ -322,4 +322,39 @@ impl IoThread {
 ///
 fn on_message_received_from_system_vm(counters: &MessageCounters) {
     counters.increment_io_thread_messages_received();
+}
+
+///
+/// # Description
+///
+/// Sends a response to the Nanvix Daemon.
+///
+/// # Parameters
+///
+/// - `message`: The message to be sent.
+///
+/// # Returns
+///
+/// Upon success, returns empty. Otherwise, returns an error.
+///
+async fn send_to_control_plane(
+    control_plane_tx: &mut SocketStreamWriter,
+    message: NanvixdResponse,
+) -> Result<()> {
+    // Prepare message.
+    let msg_bytes: [u8; mem::size_of::<NanvixdControlResponse>()] = {
+        let msg: NanvixdControlResponse = NanvixdControlResponse::new(message);
+        let mut msg_bytes: [u8; mem::size_of::<NanvixdControlResponse>()] =
+            [0u8; ::std::mem::size_of::<NanvixdControlResponse>()];
+        msg.to_bytes(&mut msg_bytes);
+        msg_bytes
+    };
+
+    // Send response to nanvixd.
+    if let Err(e) = control_plane_tx.write_all(&msg_bytes).await {
+        // TODO: error
+        syslog::warn!("run(): failed to send pause response to nanvixd (error={e:?})");
+    }
+
+    Ok(())
 }

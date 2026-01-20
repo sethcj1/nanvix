@@ -83,6 +83,7 @@ use ::tokio::{
         Instant,
     },
 };
+use ::user_vm_api::UserVmIdentifier;
 
 /// Single-byte that we send to unlock a linuxd instance restored from a snapshot. Anything that
 /// triggers a readable event in the receiving socket should work.
@@ -684,5 +685,56 @@ impl LinuxDaemon {
     ///
     pub fn netns_handle(&self) -> Option<NetnsHandle> {
         self.netns_handle.clone()
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Pauses the Linux Daemon instance processing of the given user VM's messages, buffering them
+    /// instead.
+    ///
+    // TODO: return error
+    pub async fn pause_user_vm(&mut self, _id: UserVmIdentifier) {
+        trace!("pause()");
+
+        // Prepare pause message.
+        let msg_bytes: [u8; mem::size_of::<NanvixdControlMessage>()] = {
+            let msg: NanvixdControlMessage =
+                NanvixdControlMessage::new(NanvixdCommand::PauseLinuxd);
+            let mut msg_bytes: [u8; mem::size_of::<NanvixdControlMessage>()] =
+                [0u8; ::std::mem::size_of::<NanvixdControlMessage>()];
+            msg.to_bytes(&mut msg_bytes);
+            msg_bytes
+        };
+
+        // Send pause command to Linux Daemon.
+        if let Err(error) = self.control_plane_stream.write_all(&msg_bytes).await {
+            if error.kind() != ErrorKind::BrokenPipe {
+                error!("pause(): failed to pause command to linuxd (error={error:?})");
+            }
+        }
+
+        // TODO:
+        /*
+        // Wait for linuxd instance to finish.
+        match timeout(SHUTDOWN_TIMEOUT, self.child.wait()).await {
+            Ok(Ok(exit_status)) => {
+                if !exit_status.success() {
+                    warn!(
+                        "shutdown(): linuxd returned with non-zero exit status (status={:?})",
+                        exit_status.code()
+                    );
+                }
+            },
+            Ok(Err(error)) => {
+                warn!("shutdown(): error waiting for linuxd (error={error:?})");
+                Self::send_sigkill_to_child(&self.child);
+            },
+            Err(elapsed) => {
+                warn!("shutdown(): timed-out waiting for linuxd (error={elapsed:?})");
+                Self::send_sigkill_to_child(&self.child);
+            },
+        }
+        */
     }
 }

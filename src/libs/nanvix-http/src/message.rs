@@ -5,7 +5,8 @@
 //!
 //! This module defines the message types and structures for communication between external
 //! clients and the Nanvix Daemon. It includes messages for creating new sandboxes, killing
-//! existing ones, and their corresponding responses.
+//! existing ones, pausing running sandboxes, taking snapshots of paused sandboxes, resuming
+//! paused sandboxes, and their corresponding responses.
 
 use ::serde::{
     Deserialize,
@@ -93,6 +94,84 @@ pub struct KillResponse {
 ///
 /// # Description
 ///
+/// Message to pause a running User VM instance.
+///
+/// This message is sent by external clients to request pausing.
+///
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Pause {
+    /// Unique identifier of the User VM instance to pause.
+    pub user_vm_id: UserVmIdentifier,
+}
+
+///
+/// # Description
+///
+/// Response to a PAUSE message request.
+///
+/// This response indicates whether the pause was successful.
+///
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PauseResponse {
+    /// Pause code: 0 for success, non-zero for failure.
+    pub pause_code: i32,
+}
+
+///
+/// # Description
+///
+/// Message to snapshot a paused User VM instance.
+///
+/// This message is sent by external clients to request snapshotting.
+///
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Snapshot {
+    /// Unique identifier of the User VM instance to snapshot.
+    pub user_vm_id: UserVmIdentifier,
+}
+
+///
+/// # Description
+///
+/// Response to a SNAPSHOT message request.
+///
+/// This response indicates whether the snapshot was successful.
+///
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SnapshotResponse {
+    /// Snapshot code: 0 for success, non-zero for failure.
+    pub snapshot_code: i32,
+}
+
+///
+/// # Description
+///
+/// Message to resume a paused User VM instance.
+///
+/// This message is sent by external clients to request resuming.
+///
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Resume {
+    /// Unique identifier of the User VM instance to resume.
+    pub user_vm_id: UserVmIdentifier,
+}
+
+///
+/// # Description
+///
+/// Response to a RESUME message request.
+///
+/// This response indicates whether resuming was successful.
+///
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ResumeResponse {
+    /// Resume code: 0 for success, non-zero for failure.
+    pub resume_code: i32,
+}
+
+///
+/// # Description
+///
 /// Structured error payload returned by Nanvix Daemon when a request cannot be fulfilled.
 ///
 #[derive(Debug, Deserialize, Serialize)]
@@ -127,6 +206,18 @@ pub enum ErrorCode {
     InvalidKillPayload,
     /// The daemon failed while processing a valid KILL request.
     KillRequestFailed,
+    /// The provided payload cannot be parsed as a PAUSE message.
+    InvalidPausePayload,
+    /// The daemon failed while processing a valid PAUSE request.
+    PauseRequestFailed,
+    /// The provided payload cannot be parsed as a SNAPSHOT message.
+    InvalidSnapshotPayload,
+    /// The daemon failed while processing a valid SNAPSHOT request.
+    SnapshotRequestFailed,
+    /// The provided payload cannot be parsed as a RESUME message.
+    InvalidResumePayload,
+    /// The daemon failed while processing a valid RESUME request.
+    ResumeRequestFailed,
 }
 
 impl ::std::fmt::Display for ErrorCode {
@@ -138,6 +229,12 @@ impl ::std::fmt::Display for ErrorCode {
             Self::NewRequestFailed => "NEW_REQUEST_FAILED",
             Self::InvalidKillPayload => "INVALID_KILL_PAYLOAD",
             Self::KillRequestFailed => "KILL_REQUEST_FAILED",
+            Self::InvalidPausePayload => "INVALID_PAUSE_PAYLOAD",
+            Self::PauseRequestFailed => "PAUSE_REQUEST_FAILED",
+            Self::InvalidSnapshotPayload => "INVALID_SNAPSHOT_PAYLOAD",
+            Self::SnapshotRequestFailed => "SNAPSHOT_REQUEST_FAILED",
+            Self::InvalidResumePayload => "INVALID_RESUME_PAYLOAD",
+            Self::ResumeRequestFailed => "RESUME_REQUEST_FAILED",
         };
         f.write_str(code)
     }
@@ -158,6 +255,12 @@ pub enum MessageResponse {
     New(NewResponse),
     /// Response to a KILL message.
     Kill(KillResponse),
+    /// Response to a PAUSE message.
+    Pause(PauseResponse),
+    /// Response to a SNAPSHOT message.
+    Snapshot(SnapshotResponse),
+    /// Response to a RESUME message.
+    Resume(ResumeResponse),
 }
 
 ///
@@ -174,6 +277,12 @@ pub enum MessageType {
     New,
     /// KILL message type for terminating an existing sandbox.
     Kill,
+    /// PAUSE messsage type for pausing a running sandbox.
+    Pause,
+    /// SNAPSHOT messsage type for snapshotting a paused sandbox.
+    Snapshot,
+    /// RESUME messsage type for resuming a paused sandbox.
+    Resume,
 }
 
 impl std::fmt::Display for MessageType {
@@ -181,6 +290,9 @@ impl std::fmt::Display for MessageType {
         match self {
             MessageType::New => write!(f, "NEW"),
             MessageType::Kill => write!(f, "KILL"),
+            MessageType::Pause => write!(f, "PAUSE"),
+            MessageType::Snapshot => write!(f, "SNAPSHOT"),
+            MessageType::Resume => write!(f, "RESUME"),
         }
     }
 }
@@ -192,6 +304,9 @@ impl std::str::FromStr for MessageType {
         match s.to_ascii_lowercase().as_str() {
             "new" => Ok(Self::New),
             "kill" => Ok(Self::Kill),
+            "pause" => Ok(Self::Pause),
+            "snapshot" => Ok(Self::Snapshot),
+            "resume" => Ok(Self::Resume),
             _ => Err(()),
         }
     }

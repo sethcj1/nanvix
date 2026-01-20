@@ -60,6 +60,7 @@ use ::nanvix_sandbox::{
     tcp_port::TcpPort,
     user_vm_sockaddr_builder,
     InitializedSandbox,
+    PausedSandbox,
     RunningSandbox,
     SandboxConfig,
     UninitializedSandbox,
@@ -98,6 +99,8 @@ pub struct SandboxCache<T> {
     config: SandboxCacheConfig<T>,
     /// Registry of all currently running sandboxes indexed by their unique User VM identifier.
     running_sandboxes: HashMap<UserVmIdentifier, RunningSandbox>,
+    /// Registry of all currently paused sandboxes indexed by their unique User VM identifier.
+    paused_sandboxes: HashMap<UserVmIdentifier, PausedSandbox>,
     /// Registry of Linux Daemon instances indexed by tenant ID (one per tenant).
     linuxd_instances: HashMap<String, Arc<LinuxDaemon>>,
     /// Shared control plane listener socket (reused across sandboxes for efficiency).
@@ -126,6 +129,7 @@ pub struct SandboxCache<T> {
 ///
 pub struct SandboxCacheStateSummary {
     running_sandboxes: usize,
+    paused_sandboxes: usize,
     linuxd_instances: usize,
     has_control_plane_bind_socket: bool,
     l2_enabled: bool,
@@ -139,6 +143,15 @@ impl SandboxCacheStateSummary {
     ///
     pub fn running_sandboxes(&self) -> usize {
         self.running_sandboxes
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Returns the number of paused sandboxes tracked in the cache.
+    ///
+    pub fn paused_sandboxes(&self) -> usize {
+        self.paused_sandboxes
     }
 
     ///
@@ -252,6 +265,7 @@ impl<T: Sync + Send + Default + 'static> SandboxCache<T> {
         Ok(Arc::new(Mutex::new(Self {
             config,
             running_sandboxes: HashMap::new(),
+            paused_sandboxes: HashMap::new(),
             linuxd_instances: HashMap::new(),
             control_plane_bind_socket: Some(Arc::new(Mutex::new((
                 control_plane_bind_socket,
@@ -283,6 +297,7 @@ impl<T: Sync + Send + Default + 'static> SandboxCache<T> {
     pub fn state_summary(&self) -> SandboxCacheStateSummary {
         SandboxCacheStateSummary {
             running_sandboxes: self.running_sandboxes.len(),
+            paused_sandboxes: self.paused_sandboxes.len(),
             linuxd_instances: self.linuxd_instances.len(),
             has_control_plane_bind_socket: self.control_plane_bind_socket.is_some(),
             l2_enabled: self.config.l2(),
@@ -637,9 +652,149 @@ impl<T: Sync + Send + Default + 'static> SandboxCache<T> {
             }
 
             Ok(())
+        } else if let Some(sandbox) = self.paused_sandboxes.remove(&user_vm_id) {
+            match sandbox.shutdown().await {
+                Some(status) => {
+                    if status.success() {
+                        debug!(
+                            "kill(): sandbox exited successfully (user_vm_id={user_vm_id}, \
+                             status={status:?})"
+                        );
+                    } else {
+                        warn!(
+                            "kill(): sandbox exited with failure (user_vm_id={user_vm_id}, \
+                             status={status:?})"
+                        );
+                    }
+                },
+                None => {
+                    warn!(
+                        "kill(): sandbox shutdown did not complete before timeout \
+                         (user_vm_id={user_vm_id})"
+                    );
+                },
+            }
+
+            Ok(())
         } else {
             let reason: &str = "user VM instance not found in cache";
             error!("kill(): {reason} (user_vm_id={user_vm_id})");
+            Err(anyhow::anyhow!("{reason}"))
+        }
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Pauses a running sandbox by User VM identifier.
+    ///
+    /// # Parameters
+    ///
+    /// - `user_vm_id`: Identifier of the User VM to pause.
+    ///
+    /// # Returns
+    ///
+    /// On success, returns an empty tuple. On failure, returns an error if the User VM
+    /// identifier was not found in the cache.
+    ///
+    pub async fn pause(&mut self, user_vm_id: UserVmIdentifier) -> Result<()> {
+        if let Some(sandbox) = self.running_sandboxes.remove(&user_vm_id) {
+            match sandbox.pause().await {
+                Ok(sandbox) => {
+                    self.paused_sandboxes.insert(user_vm_id, sandbox);
+                },
+                Err((sandbox, err)) => {
+                    warn!("pause(): sandbox failed pausing (user_vm_id={user_vm_id}, err={err:?})");
+                    self.running_sandboxes.insert(user_vm_id, sandbox);
+                },
+            }
+
+            Ok(())
+        } else {
+            let reason: &str = "user VM instance not found in the running cache";
+            error!("pause(): {reason} (user_vm_id={user_vm_id})");
+            Err(anyhow::anyhow!("{reason}"))
+        }
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Takes a snapshot of a paused sandbox by User VM identifier.
+    ///
+    /// # Parameters
+    ///
+    /// - `user_vm_id`: Identifier of the User VM to snapshot.
+    ///
+    /// # Returns
+    ///
+    /// On success, returns an empty tuple. On failure, returns an error if the User VM
+    /// identifier was not found in the cache.
+    ///
+    pub async fn snapshot(&mut self, user_vm_id: UserVmIdentifier) -> Result<()> {
+        if let Some(sandbox) = self.paused_sandboxes.get_mut(&user_vm_id) {
+            match sandbox.snapshot().await {
+                Some(status) => {
+                    if status.success() {
+                        debug!(
+                            "snapshot(): sandbox snapshotted successfully \
+                             (user_vm_id={user_vm_id}, status={status:?})"
+                        );
+                    } else {
+                        warn!(
+                            "snapshot(): failed snapshotting sandbox (user_vm_id={user_vm_id}, \
+                             status={status:?})"
+                        );
+                    }
+                },
+                None => {
+                    warn!(
+                        "snapshot(): sandbox snapshot did not complete before timeout \
+                         (user_vm_id={user_vm_id})"
+                    );
+                },
+            }
+
+            Ok(())
+        } else {
+            let reason: &str = "user VM instance not found in the paused cache";
+            error!("snapshot(): {reason} (user_vm_id={user_vm_id})");
+            Err(anyhow::anyhow!("{reason}"))
+        }
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Resumes a paused sandbox by User VM identifier.
+    ///
+    /// # Parameters
+    ///
+    /// - `user_vm_id`: Identifier of the User VM to resume.
+    ///
+    /// # Returns
+    ///
+    /// On success, returns an empty tuple. On failure, returns an error if the User VM
+    /// identifier was not found in the cache.
+    ///
+    pub async fn resume(&mut self, user_vm_id: UserVmIdentifier) -> Result<()> {
+        if let Some(sandbox) = self.paused_sandboxes.remove(&user_vm_id) {
+            match sandbox.resume().await {
+                Ok(sandbox) => {
+                    self.running_sandboxes.insert(user_vm_id, sandbox);
+                },
+                Err((sandbox, err)) => {
+                    warn!(
+                        "resume(): sandbox failed resuming (user_vm_id={user_vm_id}, err={err:?})"
+                    );
+                    self.paused_sandboxes.insert(user_vm_id, sandbox);
+                },
+            }
+
+            Ok(())
+        } else {
+            let reason: &str = "user VM instance not found in the paused cache";
+            error!("pause(): {reason} (user_vm_id={user_vm_id})");
             Err(anyhow::anyhow!("{reason}"))
         }
     }
@@ -656,17 +811,32 @@ impl<T: Sync + Send + Default + 'static> SandboxCache<T> {
         debug!("cleaning up sandbox cache");
 
         // First shutdown all user VMs.
-        for (tag, sandbox) in self.running_sandboxes.drain() {
-            debug!("cleaning user vm instance (tag={tag:?})");
+        for (id, sandbox) in self.running_sandboxes.drain() {
+            debug!("cleaning user vm instance (id={id:?})");
             match sandbox.shutdown().await {
                 Some(status) => {
                     debug!(
-                        "cleanup(): sandbox reported exit status (tag={tag:?}, status={status:?})"
+                        "cleanup(): sandbox reported exit status (id={id:?}, status={status:?})"
                     );
                 },
                 None => {
                     warn!(
-                        "cleanup(): sandbox shutdown did not complete before timeout (tag={tag:?})"
+                        "cleanup(): sandbox shutdown did not complete before timeout (id={id:?})"
+                    );
+                },
+            }
+        }
+        for (id, sandbox) in self.paused_sandboxes.drain() {
+            debug!("cleaning user vm instance (id={id:?})");
+            match sandbox.shutdown().await {
+                Some(status) => {
+                    debug!(
+                        "cleanup(): sandbox reported exit status (id={id:?}, status={status:?})"
+                    );
+                },
+                None => {
+                    warn!(
+                        "cleanup(): sandbox shutdown did not complete before timeout (id={id:?})"
                     );
                 },
             }
@@ -687,9 +857,10 @@ impl<T: Sync + Send + Default + 'static> SandboxCache<T> {
 
         let summary: SandboxCacheStateSummary = self.state_summary();
         debug!(
-            "cleanup summary: running_sandboxes={}, linuxd_instances={}, control_plane_socket={}, \
-             l2_enabled={}",
+            "cleanup summary: running_sandboxes={}, paused_sandboxes={}, linuxd_instances={}, \
+             control_plane_socket={}, l2_enabled={}",
             summary.running_sandboxes(),
+            summary.paused_sandboxes(),
             summary.linuxd_instances(),
             summary.has_control_plane_bind_socket(),
             summary.l2_enabled()
@@ -924,8 +1095,8 @@ mod tests {
         let cache: Arc<Mutex<SandboxCache<()>>> = result.unwrap();
         let cache_guard: tokio::sync::MutexGuard<SandboxCache<()>> = cache.lock().await;
         assert_eq!(cache_guard.running_sandboxes.len(), 0);
+        assert_eq!(cache_guard.paused_sandboxes.len(), 0);
         assert_eq!(cache_guard.linuxd_instances.len(), 0);
-        assert_eq!(cache_guard.sandbox_index.len(), 0);
     }
 
     ///
@@ -943,6 +1114,7 @@ mod tests {
         let cache: Arc<Mutex<SandboxCache<()>>> = result.unwrap();
         let cache_guard: tokio::sync::MutexGuard<SandboxCache<()>> = cache.lock().await;
         assert_eq!(cache_guard.running_sandboxes.len(), 0);
+        assert_eq!(cache_guard.paused_sandboxes.len(), 0);
         assert_eq!(cache_guard.linuxd_instances.len(), 0);
     }
 
@@ -974,6 +1146,7 @@ mod tests {
             let mut cache_guard: tokio::sync::MutexGuard<SandboxCache<()>> = cache.lock().await;
             cache_guard.cleanup().await;
             assert_eq!(cache_guard.running_sandboxes.len(), 0);
+            assert_eq!(cache_guard.paused_sandboxes.len(), 0);
         }
     }
 

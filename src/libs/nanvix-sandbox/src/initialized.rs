@@ -175,8 +175,8 @@ impl<T: Send + Sync + Default + 'static> InitializedSandbox<T> {
 
         Ok(RunningSandbox {
             uservm,
-            _linuxd: self.linuxd,
-            _control_plane_socket_and_info: self.control_plane_bind_socket_and_info,
+            linuxd: self.linuxd,
+            control_plane_socket_and_info: self.control_plane_bind_socket_and_info,
             gateway_socket_info: gateway_socket_info_with_port,
         })
     }

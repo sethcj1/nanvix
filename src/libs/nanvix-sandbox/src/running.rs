@@ -4,8 +4,8 @@
 //! Running sandbox state management.
 //!
 //! This module defines the `RunningSandbox` structure representing a fully operational
-//! sandboxed execution environment. It provides methods for accessing sandbox resources
-//! and performing graceful shutdown operations.
+//! sandboxed execution environment. It provides methods for accessing sandbox resources,
+//! performing graceful shutdown operations, and pausing execution.
 
 //==================================================================================================
 // Imports
@@ -15,7 +15,9 @@ use crate::{
     linuxd::LinuxDaemon,
     tcp_port::TcpPort,
     uservm::UserVm,
+    PausedSandbox,
 };
+use ::anyhow::Result;
 use ::std::{
     process::ExitStatus,
     sync::Arc,
@@ -43,11 +45,11 @@ pub struct RunningSandbox {
     /// Handle to the running User VM instance.
     pub(super) uservm: UserVm,
     /// Shared handle to the Linux Daemon instance (kept alive for resource management).
-    pub(super) _linuxd: Arc<LinuxDaemon>, // Keep resource.
+    pub(super) linuxd: Arc<LinuxDaemon>, // Keep resource.
     /// Gateway socket information (address, socket type, optional L2 TCP port).
     pub(super) gateway_socket_info: (String, SocketType, Option<TcpPort>),
     /// Control plane listener socket, address, and socket type (kept alive for resource management).
-    pub(super) _control_plane_socket_and_info: Arc<Mutex<(SocketListener, String, SocketType)>>, // Keep resource.
+    pub(super) control_plane_socket_and_info: Arc<Mutex<(SocketListener, String, SocketType)>>, // Keep resource.
 }
 
 impl RunningSandbox {
@@ -81,5 +83,37 @@ impl RunningSandbox {
     ///
     pub async fn shutdown(mut self) -> Option<ExitStatus> {
         self.uservm.shutdown().await
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Pauses the sandbox by telling linuxd to stop processing system calls and buffer them
+    /// instead, and the User VM to stop its vCPU. The User VM fully pauses given a successful
+    /// response, but the linuxd is not guaranteed to have paused at this point.
+    ///
+    /// # Returns
+    ///
+    /// On success, returns a `PausedSandbox`. On failure, returns the original `RunningSandbox`
+    /// wrapped in the error, allowing the caller to retry or take alternative action.
+    ///
+    pub async fn pause(mut self) -> Result<PausedSandbox, (Self, anyhow::Error)> {
+        match {
+            // TODO: log error
+            //self.linuxd.pause().await?;
+            let _ = self.linuxd.clone();
+            self.uservm.pause().await
+        } {
+            Ok(()) => Ok(PausedSandbox {
+                uservm: self.uservm,
+                linuxd: self.linuxd,
+                gateway_socket_info: self.gateway_socket_info,
+                control_plane_socket_and_info: self.control_plane_socket_and_info,
+            }),
+            Err(error) => {
+                // TODO: log and rollback
+                Err((self, error))
+            },
+        }
     }
 }

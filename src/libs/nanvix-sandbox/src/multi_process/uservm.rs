@@ -53,6 +53,10 @@ use ::tokio::{
     },
     time::timeout,
 };
+use control_plane_api::{
+    NanvixdControlResponse,
+    NanvixdResponse,
+};
 
 //==================================================================================================
 // Structures
@@ -300,6 +304,80 @@ impl UserVm {
         }
 
         None
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Pauses the User VM instance.
+    ///
+    /// # Returns
+    ///
+    /// Returns `Some(ExitStatus)` if the child process paused before the timeout.
+    /// Returns `None` otherwise.
+    ///
+    pub async fn pause(&mut self) -> Result<()> {
+        trace!("pause()");
+
+        // Prepare pause message.
+        let msg_bytes: [u8; mem::size_of::<NanvixdControlMessage>()] = {
+            let msg: NanvixdControlMessage = NanvixdControlMessage::new(NanvixdCommand::Pause);
+            let mut msg_bytes: [u8; mem::size_of::<NanvixdControlMessage>()] =
+                [0u8; ::std::mem::size_of::<NanvixdControlMessage>()];
+            msg.to_bytes(&mut msg_bytes);
+            msg_bytes
+        };
+
+        // Send pause command to User VM.
+        if let Err(e) = self.control_plane_stream.write_all(&msg_bytes).await {
+            warn!("pause(): failed to send pause command to user VM (error={e:?})");
+        }
+
+        // TODO: create reusable buffer in the UserVm proxy.
+        let mut control_plane_buf: [u8; ::std::mem::size_of::<NanvixdControlMessage>()] =
+            [0; ::std::mem::size_of::<NanvixdControlMessage>()];
+        let mut control_plane_buf_len: usize = 0;
+
+        // TODO: timeout
+        loop {
+            match self
+                .control_plane_stream
+                .read(&mut control_plane_buf[control_plane_buf_len..])
+                .await
+            {
+                // TODO: return error
+                Ok(0) => {
+                    warn!("pause(): failed reading command response from user VM");
+                    break Ok(());
+                },
+                Ok(n) => {
+                    control_plane_buf_len += n;
+
+                    if control_plane_buf_len == control_plane_buf.len() {
+                        let msg: NanvixdControlResponse = NanvixdControlResponse::try_from_bytes(
+                            &control_plane_buf,
+                        )
+                        .map_err(|e| {
+                            let reason: &'static str = "failed parsing command from user VM";
+                            error!("{reason}: {e:?}");
+                            anyhow::Error::msg(reason)
+                        })?;
+
+                        control_plane_buf.fill(0);
+                        //control_plane_buf_len = 0;
+
+                        break match msg.cmd() {
+                            NanvixdResponse::Paused => Ok(()),
+                            NanvixdResponse::SnapshotCreated => todo!(),
+                            NanvixdResponse::Resume => todo!(),
+                            NanvixdResponse::UserVmCounter => todo!(),
+                        };
+                    }
+                },
+                // TODO: error
+                Err(e) => anyhow::bail!(e),
+            }
+        }
     }
 
     ///
