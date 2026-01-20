@@ -137,9 +137,9 @@ impl UserVm {
             user_vm_args.push(program_args.to_string());
         }
 
-        if let Some(ramfs_filename) = args.ramfs_filename() {
+        if let Some(ramfs_file) = args.ramfs_filename() {
             user_vm_args.push(::uservm::args::Args::OPT_RAMFS.to_string());
-            user_vm_args.push(ramfs_filename.to_string());
+            user_vm_args.push(ramfs_file.to_string());
         }
 
         if let Some(stderr_file) = args.console_file() {

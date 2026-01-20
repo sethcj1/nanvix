@@ -159,6 +159,7 @@ pub async fn main() -> Result<ExitCode> {
         args.console_file().clone(),
         args.ramfs_filename().map(|s| s.to_string()),
         args.hwloc().clone(),
+        args.ramfs_filename().map(|s| s.to_string()),
         args.netns_pool_size(),
         &kernel_binary_path,
         #[cfg(not(feature = "single-process"))]

@@ -529,6 +529,7 @@ impl<T: Sync + Send + Default + 'static> SandboxCache<T> {
                     (gateway_socket_address.clone(), gateway_socket_type, gateway_l2_port),
                     (user_vm_sockaddr.clone(), self.config.system_vm_sockaddr_type()),
                     self.config.console_file().map(|s| s.to_string()),
+                    self.config.ramfs_filename().map(|s| s.to_string()),
                     self.config.hwloc().clone(),
                     self.config.kernel_binary_path(),
                     #[cfg(not(feature = "single-process"))]
@@ -863,9 +864,9 @@ mod tests {
             socket_type,
             socket_type,
             console_file,
-            None,
             hwloc,
-            0,
+            None,
+            128,
             &format!("{}/kernel.elf", tmp_dir.path()),
             None,
             &format!("{}/toolchain", tmp_dir.path()),
@@ -876,16 +877,14 @@ mod tests {
         );
 
         #[cfg(not(feature = "single-process"))]
-        let netns_pool_size: usize = 0;
-        #[cfg(not(feature = "single-process"))]
         let config: SandboxCacheConfig<()> = SandboxCacheConfig::new(
             socket_type,
             socket_type,
             socket_type,
             console_file,
-            None,
             hwloc,
-            netns_pool_size,
+            None,
+            128,
             &format!("{}/kernel.elf", tmp_dir.path()),
             &format!("{}/linuxd.elf", tmp_dir.path()),
             &format!("{}/uservm.elf", tmp_dir.path()),

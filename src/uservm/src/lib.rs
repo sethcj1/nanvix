@@ -151,7 +151,7 @@ pub struct UserVmArgs {
     pub initrd_filename: Option<String>,
     /// Optional string of arguments forwarded to the initrd payload.
     pub initrd_args: Option<String>,
-    /// Optional path to a RAM filesystem image exposed to the guest.
+    /// Optional path to a ramfs image exposed to the guest (hyperlight only).
     pub ramfs_filename: Option<String>,
     /// Optional path to a file used to capture the guest's stderr stream.
     pub stderr: Option<String>,

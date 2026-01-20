@@ -35,7 +35,7 @@ pub struct UserVmArgs {
     program: String,
     /// Optional command-line arguments to pass to the program.
     program_args: Option<String>,
-    /// Optional RAM filesystem image that should be exposed to the guest.
+    /// Optional ramfs image to attach inside the guest filesystem.
     ramfs_filename: Option<String>,
     /// Optional file path for redirecting console output.
     console_file: Option<String>,
@@ -181,11 +181,11 @@ impl UserVmArgs {
     ///
     /// # Description
     ///
-    /// Returns the optional RAM filesystem image filename passed to the guest.
+    /// Returns the optional ramfs image filename.
     ///
     /// # Returns
     ///
-    /// An optional reference to the RAM filesystem filename.
+    /// The ramfs image filename when provided.
     ///
     pub fn ramfs_filename(&self) -> Option<&str> {
         self.ramfs_filename.as_deref()
