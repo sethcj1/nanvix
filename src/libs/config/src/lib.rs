@@ -73,7 +73,7 @@ pub mod memory_layout {
     ///
     /// Provides the raw value for [`KPOOL_BASE`], which can be used in constant-value expressions.
     ///
-    pub const KPOOL_BASE_RAW: usize = crate::kernel::KPOOL_BASE_RAW;
+    pub const KPOOL_BASE_RAW: usize = 0x00800000;
 
     ///
     /// # Description
@@ -257,4 +257,11 @@ pub mod pc {
 
 // Hyperlight build-time constants are generated from hyperlight_config.toml.
 #[cfg(feature = "hyperlight")]
-include!(concat!(env!("OUT_DIR"), "/hyperlight_config.rs"));
+pub mod hyperlight {
+    /// Magic value that identifies the virtual machine monitor.
+    pub const DEFAULT_BOOT_MAGIC: u32 = 0x0c00ffee;
+    /// Number of bytes used to store initrd's size.
+    pub const INITRD_SIZE_BYTES: usize = 8;
+    /// Default VMM shutdown command
+    pub const DEFAULT_VMM_SHUTDOWN_CMD: u8 = 0x20;
+}
