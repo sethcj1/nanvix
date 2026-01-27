@@ -495,6 +495,7 @@ impl WorkerThreadHandle {
                                 | LinuxDaemonMessageHeader::GetDirectoryEntriesRequest => {
                                     match Self::handle_long_response_messages(
                                         uvm_stream.clone(),
+                                        &uvm_handle,
                                         &syscall_table,
                                         source,
                                         message,
@@ -532,6 +533,7 @@ impl WorkerThreadHandle {
                                 | LinuxDaemonMessageHeader::PollRequestPart => {
                                     match Self::handle_long_request_messages(
                                         uvm_stream.clone(),
+                                        &uvm_handle,
                                         assembler.clone(),
                                         &syscall_table,
                                         source,
@@ -553,9 +555,11 @@ impl WorkerThreadHandle {
 
                                 _ => Self::do_error(source, ErrorCode::InvalidMessage),
                             };
-                            match Handle::current()
-                                .block_on(Self::send(uvm_stream.clone(), message))
-                            {
+                            match Handle::current().block_on(Self::send(
+                                uvm_stream.clone(),
+                                &uvm_handle,
+                                message,
+                            )) {
                                 Ok(()) => {},
                                 Err(ref e) if e.kind() == ErrorKind::BrokenPipe => {
                                     debug!("user vm stream closed, worker thread exiting");
@@ -742,6 +746,7 @@ impl WorkerThreadHandle {
 
     fn handle_long_request_messages<T>(
         uvm_stream: Arc<Mutex<SocketStreamWriter>>,
+        uvm_handle: &UserVmHandle,
         assembler: Arc<Mutex<RequestAssembler>>,
         syscall_table: &SyscallTable<T>,
         source: ThreadIdentifier,
@@ -751,6 +756,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::ChangeDirectoryRequestPart => {
                 Self::handle_long_request::<T, ChangeDirectoryRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -760,6 +766,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::FileAccessAtRequestPart => {
                 Self::handle_long_request::<T, FileAccessAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -769,6 +776,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::FileStatAtRequestPart => {
                 Self::handle_long_request::<T, FileStatAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -778,6 +786,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::SymbolicLinkAtRequestPart => {
                 Self::handle_long_request::<T, SymbolicLinkAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -787,6 +796,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::LinkAtRequestPart => {
                 Self::handle_long_request::<T, LinkAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -796,6 +806,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::ReadLinkAtRequestPart => {
                 Self::handle_long_request::<T, ReadLinkAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -805,6 +816,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::MakeDirectoryAtRequestPart => {
                 Self::handle_long_request::<T, MakeDirectoryAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -814,6 +826,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::UpdateFileAccessTimeAtRequestPart => {
                 Self::handle_long_request::<T, UpdateFileAccessTimeAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -823,6 +836,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::FileChownAtRequestPart => {
                 Self::handle_long_request::<T, FileChownAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -832,6 +846,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::FileChmodAtRequestPart => {
                 Self::handle_long_request::<T, FileChmodAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -841,6 +856,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::OpenAtRequestPart => {
                 Self::handle_long_request::<T, OpenAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -850,6 +866,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::RenameAtRequestPart => {
                 Self::handle_long_request::<T, RenameAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -859,6 +876,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::UnlinkAtRequestPart => {
                 Self::handle_long_request::<T, UnlinkAtRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -868,6 +886,7 @@ impl WorkerThreadHandle {
             LinuxDaemonMessageHeader::PollRequestPart => {
                 Self::handle_long_request::<T, PollRequest>(
                     uvm_stream,
+                    uvm_handle,
                     assembler,
                     syscall_table,
                     source,
@@ -884,20 +903,25 @@ impl WorkerThreadHandle {
 
     fn handle_long_response_messages<T>(
         uvm_stream: Arc<Mutex<SocketStreamWriter>>,
+        uvm_handle: &UserVmHandle,
         syscall_table: &SyscallTable<T>,
         source: ThreadIdentifier,
         message: LinuxDaemonMessage,
     ) -> Result<(), WorkerThreadError> {
         match message.header {
             LinuxDaemonMessageHeader::FileStatRequest => {
-                Self::handle_fstat_request(syscall_table, uvm_stream, source, message)
+                Self::handle_fstat_request(syscall_table, uvm_stream, uvm_handle, source, message)
             },
             LinuxDaemonMessageHeader::GetCurrentWorkingDirectoryRequest => {
-                Self::handle_getcwd_request(uvm_stream, syscall_table, source)
+                Self::handle_getcwd_request(uvm_stream, uvm_handle, syscall_table, source)
             },
-            LinuxDaemonMessageHeader::GetDirectoryEntriesRequest => {
-                Self::handle_getdents_request(syscall_table, uvm_stream, source, message)
-            },
+            LinuxDaemonMessageHeader::GetDirectoryEntriesRequest => Self::handle_getdents_request(
+                syscall_table,
+                uvm_stream,
+                uvm_handle,
+                source,
+                message,
+            ),
             header => {
                 // The following statement is unreachable, because the matching logic in this
                 // function should match the one in the `Self::run()` function.
@@ -908,10 +932,12 @@ impl WorkerThreadHandle {
 
     async fn send(
         uvm_stream: Arc<Mutex<SocketStreamWriter>>,
+        uvm_handle: &UserVmHandle,
         message: Message,
     ) -> Result<(), std::io::Error> {
         let mut guard: MutexGuard<'_, SocketStreamWriter> = uvm_stream.lock().await;
         guard.write_all(&message.to_bytes()).await?;
+        uvm_handle.increment_messages_sent();
         Ok(())
     }
 
@@ -1063,6 +1089,7 @@ impl WorkerThreadHandle {
     fn handle_fstat_request<T>(
         syscall_table: &SyscallTable<T>,
         uvm_stream: Arc<Mutex<SocketStreamWriter>>,
+        uvm_handle: &UserVmHandle,
         source: ThreadIdentifier,
         message: LinuxDaemonMessage,
     ) -> Result<(), WorkerThreadError> {
@@ -1071,7 +1098,9 @@ impl WorkerThreadHandle {
         trace!("handle_fstat_request(): obtained {} messages", messages.len());
         for message in messages {
             trace!("handle_fstat_request(): sending message: {message:?}");
-            if let Err(e) = Handle::current().block_on(Self::send(uvm_stream.clone(), message)) {
+            if let Err(e) =
+                Handle::current().block_on(Self::send(uvm_stream.clone(), uvm_handle, message))
+            {
                 error!("failed to send message (error={e:?})");
             }
         }
@@ -1081,12 +1110,15 @@ impl WorkerThreadHandle {
 
     fn handle_getcwd_request<T>(
         uvm_stream: Arc<Mutex<SocketStreamWriter>>,
+        uvm_handle: &UserVmHandle,
         syscall_table: &SyscallTable<T>,
         source: ThreadIdentifier,
     ) -> Result<(), WorkerThreadError> {
         let messages: Vec<Message> = unistd::do_getcwd(syscall_table, source)?;
         for message in messages {
-            if let Err(e) = Handle::current().block_on(Self::send(uvm_stream.clone(), message)) {
+            if let Err(e) =
+                Handle::current().block_on(Self::send(uvm_stream.clone(), uvm_handle, message))
+            {
                 error!("failed to send message (error={e:?})");
             }
         }
@@ -1097,6 +1129,7 @@ impl WorkerThreadHandle {
     fn handle_getdents_request<T>(
         syscall_table: &SyscallTable<T>,
         uvm_stream: Arc<Mutex<SocketStreamWriter>>,
+        uvm_handle: &UserVmHandle,
         source: ThreadIdentifier,
         message: LinuxDaemonMessage,
     ) -> Result<(), WorkerThreadError> {
@@ -1105,7 +1138,9 @@ impl WorkerThreadHandle {
 
         let messages: Vec<Message> = dirent::do_getdents(syscall_table, source, request)?;
         for message in messages {
-            if let Err(e) = Handle::current().block_on(Self::send(uvm_stream.clone(), message)) {
+            if let Err(e) =
+                Handle::current().block_on(Self::send(uvm_stream.clone(), uvm_handle, message))
+            {
                 error!("failed to send message (error={e:?})");
             }
         }
@@ -1115,6 +1150,7 @@ impl WorkerThreadHandle {
 
     fn handle_long_request<S, T>(
         uvm_stream: Arc<Mutex<SocketStreamWriter>>,
+        uvm_handle: &UserVmHandle,
         assembler: Arc<Mutex<RequestAssembler>>,
         syscall_table: &SyscallTable<S>,
         source: ThreadIdentifier,
@@ -1134,9 +1170,11 @@ impl WorkerThreadHandle {
         match result {
             Ok(Some(messages)) => {
                 for message in messages {
-                    if let Err(e) =
-                        Handle::current().block_on(Self::send(uvm_stream.clone(), message))
-                    {
+                    if let Err(e) = Handle::current().block_on(Self::send(
+                        uvm_stream.clone(),
+                        uvm_handle,
+                        message,
+                    )) {
                         error!("failed to send message (error={e:?})");
                     }
                 }
@@ -1150,6 +1188,7 @@ impl WorkerThreadHandle {
                 // TODO: proper error code conversion.
                 if let Err(e) = Handle::current().block_on(Self::send(
                     uvm_stream.clone(),
+                    uvm_handle,
                     Self::do_error(source, ErrorCode::IoErr),
                 )) {
                     error!("failed to send error message (error={e:?})");

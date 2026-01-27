@@ -462,7 +462,7 @@ impl<T: Sync + Send + 'static> LinuxDaemon<T> {
     ///
     pub async fn run(self) -> Result<(), Error> {
         // Structure keeping track of the active user VM connections, indexed by their connection
-        // ID. We use a slab to easily get the smallest available entry.
+        // ID. We use a slab to easily get the smallest available entry. // Stale docs?
         let mut user_vm_connections: HashMap<UserVmIdentifier, UserVmHandle> = HashMap::new();
 
         // This queue is used to fan-in messages from all user VMs into a single queue that we can
@@ -522,6 +522,9 @@ impl<T: Sync + Send + 'static> LinuxDaemon<T> {
                                         }
                                         break 'main_loop;
                                     },
+                                    control_plane_api::NanvixdCommand::PauseLinuxd => {
+                                        // TODO: grab UserVmIdentifier
+                                    },
                                     // The following branch is for boilerplate purposes only.
                                     #[allow(unreachable_patterns)]
                                     _ => {
@@ -574,6 +577,7 @@ impl<T: Sync + Send + 'static> LinuxDaemon<T> {
                                 );
                                 continue 'main_loop;
                             };
+                            uvm_handle.increment_messages_received();
 
                             if let Err(e) = self.forward_user_vm_msg_to_worker_thread(
                                     uvm_id,

@@ -699,7 +699,7 @@ impl<T: Sync + Send + Default + 'static> SandboxCache<T> {
     ///
     pub async fn pause(&mut self, user_vm_id: UserVmIdentifier) -> Result<()> {
         if let Some(sandbox) = self.running_sandboxes.remove(&user_vm_id) {
-            match sandbox.pause().await {
+            match sandbox.pause(user_vm_id).await {
                 Ok(sandbox) => {
                     self.paused_sandboxes.insert(user_vm_id, sandbox);
                 },

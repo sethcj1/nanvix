@@ -6,7 +6,13 @@
 //==================================================================================================
 
 use ::anyhow::Result;
-use ::std::sync::Arc;
+use ::std::sync::{
+    atomic::{
+        AtomicUsize,
+        Ordering,
+    },
+    Arc,
+};
 use ::syscomm::{
     SocketListener,
     SocketStream,
@@ -48,6 +54,10 @@ pub struct UserVmHandle {
     gateway_listener: Arc<Mutex<Option<SocketListener>>>,
     /// Join handle to the task that reads from the user VM stream.
     user_vm_reader_handle: Arc<Mutex<Option<JoinHandle<Result<()>>>>>,
+    /// Counter for messages sent to this user VM.
+    messages_sent: Arc<AtomicUsize>,
+    /// Counter for messages received from this user VM.
+    messages_received: Arc<AtomicUsize>,
 }
 
 impl UserVmHandle {
@@ -66,6 +76,8 @@ impl UserVmHandle {
             gateway_writer: Arc::new(Mutex::new(None)),
             gateway_listener: Arc::new(Mutex::new(None)),
             user_vm_reader_handle: Arc::new(Mutex::new(Some(user_vm_reader_handle))),
+            messages_sent: Arc::new(AtomicUsize::new(0)),
+            messages_received: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -166,5 +178,23 @@ impl UserVmHandle {
         let mut guard: MutexGuard<'_, Option<JoinHandle<Result<()>>>> =
             self.user_vm_reader_handle.lock().await;
         guard.take()
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Increments the counter for messages received from this user VM.
+    ///
+    pub fn increment_messages_received(&self) {
+        self.messages_received.fetch_add(1, Ordering::SeqCst);
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Increments the counter for messages sent to this user VM.
+    ///
+    pub fn increment_messages_sent(&self) {
+        self.messages_sent.fetch_add(1, Ordering::SeqCst);
     }
 }

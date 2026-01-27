@@ -16,6 +16,7 @@ use crate::{
     tcp_port::TcpPort,
     uservm::UserVm,
     PausedSandbox,
+    UserVmIdentifier,
 };
 use ::anyhow::Result;
 use ::std::{
@@ -97,11 +98,13 @@ impl RunningSandbox {
     /// On success, returns a `PausedSandbox`. On failure, returns the original `RunningSandbox`
     /// wrapped in the error, allowing the caller to retry or take alternative action.
     ///
-    pub async fn pause(mut self) -> Result<PausedSandbox, (Self, anyhow::Error)> {
+    pub async fn pause(
+        mut self,
+        id: UserVmIdentifier,
+    ) -> Result<PausedSandbox, (Self, anyhow::Error)> {
         match {
             // TODO: log error
-            //self.linuxd.pause().await?;
-            let _ = self.linuxd.clone();
+            self.linuxd.pause_user_vm(id).await;
             self.uservm.pause().await
         } {
             Ok(()) => Ok(PausedSandbox {

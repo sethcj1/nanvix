@@ -105,7 +105,7 @@ impl PausedSandbox {
     pub async fn resume(self) -> Result<RunningSandbox, (Self, anyhow::Error)> {
         match {
             // let res1 = self.linuxd.resume();
-            // let res2 = self.uservm.resume();
+            // let res2 = self.uservm.resume().await;
             Ok(())
         } {
             Ok(()) => Ok(RunningSandbox {

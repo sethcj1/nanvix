@@ -694,7 +694,7 @@ impl LinuxDaemon {
     /// instead.
     ///
     // TODO: return error
-    pub async fn pause_user_vm(&mut self, _id: UserVmIdentifier) {
+    pub async fn pause_user_vm(&self, _id: UserVmIdentifier) {
         trace!("pause()");
 
         // Prepare pause message.
@@ -708,7 +708,16 @@ impl LinuxDaemon {
         };
 
         // Send pause command to Linux Daemon.
-        if let Err(error) = self.control_plane_stream.write_all(&msg_bytes).await {
+        if let Err(error) = self
+            .inner
+            .lock()
+            .await
+            .as_mut()
+            .unwrap() // TODO: error handling
+            .control_plane_stream
+            .write_all(&msg_bytes)
+            .await
+        {
             if error.kind() != ErrorKind::BrokenPipe {
                 error!("pause(): failed to pause command to linuxd (error={error:?})");
             }
