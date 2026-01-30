@@ -17,10 +17,16 @@ kpool_size = 4194304
 kstack_size = 32768
 
 # Timer frequency (in Hz)
-timer_freq = 10000
+# NOTE: Timer interrupts cause VM exits which are expensive on AMD CPUs with nested
+# virtualization. The original 10000 Hz caused ~60-100x slowdown in debug builds.
+# Using 1000 Hz (1ms interval) provides good balance between responsiveness and performance.
+# For even better performance on AMD nested virt, consider 100 Hz (10ms interval).
+timer_freq = 1000
 
 # Scheduler frequency (in ticks)
-scheduler_freq = 1000
+# This determines the time slice for process scheduling.
+# With timer_freq=1000, scheduler_freq=100 gives 100ms time slice.
+scheduler_freq = 100
 
 # Maximum number of messages that can be buffered by the kernel
 # Notes:

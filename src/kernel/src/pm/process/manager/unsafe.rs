@@ -501,6 +501,20 @@ impl ProcessManager {
         } else {
             // The current thread has no remaining quantum, perform a context switch.
             cold_path();
+
+            // Check if a pause has been requested.
+            #[cfg(feature = "microvm")]
+            if core::ptr::read_volatile(
+                ::config::microvm::DEFAULT_MICROVM_CTRL_PAUSE_REQUESTED as *const u32,
+            ) == ::config::microvm::PAUSE_REQUEST
+            {
+                // Cause a VM exit.
+                ::arch::io::out32(
+                    ::config::microvm::DEFAULT_VMM_PORT,
+                    (::config::microvm::DEFAULT_VMM_PAUSE_CMD as u32) << 16,
+                )
+            }
+
             Self::giveup()?
         }
 
