@@ -92,6 +92,7 @@ pub fn kcall_handler(
                         KcallNumber::CreateThread => pm::create_thread(pm, mm, args),
                         KcallNumber::SetThreadDataArea => pm::set_thread_data_area(pm, args),
                         KcallNumber::GetThreadDataArea => pm::get_thread_data_area(pm, args),
+                        KcallNumber::GetFsManifest => pm::get_fs_manifest(pm, args),
                         _ => {
                             error!("invalid kernel call");
                             KcallResult::Error(ErrorCode::InvalidSysCall.into())
