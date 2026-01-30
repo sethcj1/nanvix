@@ -48,6 +48,8 @@ pub struct Emulator {
     stdout_fn: Box<StdoutFn>,
     /// Function used for emulating writs to standard error.
     stderr_fn: Box<StderrFn>,
+    /// Pending stderr string pointer (waiting for length).
+    pending_stderr_ptr: Option<u32>,
 }
 
 //==================================================================================================
@@ -87,6 +89,7 @@ impl Emulator {
             stdin_fn,
             stdout_fn,
             stderr_fn,
+            pending_stderr_ptr: None,
         })
     }
 
@@ -139,6 +142,31 @@ impl Emulator {
                         (self.stdout_fn)(&self.vmem, *data)?;
                     } else {
                         warn!("handle_pmio_access(): invalid write size (size={width:?})");
+                    }
+                },
+                // Write to standard error (efficient string logging).
+                ::config::microvm::DEFAULT_STDERR_PORT => {
+                    if *width == PmioWidth::Dword {
+                        match self.pending_stderr_ptr.take() {
+                            // First write: store the pointer, wait for length.
+                            None => {
+                                self.pending_stderr_ptr = Some(*data);
+                            },
+                            // Second write: we have the pointer, this is the length.
+                            Some(ptr) => {
+                                let len: usize = *data as usize;
+                                if len > 0 {
+                                    // Read the string from guest memory.
+                                    let mut buf: Vec<u8> = vec![0u8; len];
+                                    self.vmem.blocking_lock().read_bytes(ptr as u64, &mut buf)?;
+                                    self.stderr_fn.write_all(&buf)?;
+                                }
+                            },
+                        }
+                    } else {
+                        warn!(
+                            "handle_pmio_access(): invalid stderr write size (size={width:?}), expected Dword"
+                        );
                     }
                 },
                 // Read from standard input.

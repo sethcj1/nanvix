@@ -128,8 +128,50 @@ pub(super) unsafe fn wait_for_interrupt() {
 /// - It assumes that the standard output device was properly initialized.
 /// - It does not prevent concurrent access to the standard output device.
 ///
+#[allow(dead_code)]
 pub unsafe fn putb(b: u8) {
     ::arch::io::out8(::config::microvm::DEFAULT_STDOUT_PORT, b);
+}
+
+///
+/// # Description
+///
+/// Writes a string to the platform's standard error/logging device.
+/// This is more efficient than `putb` as it writes the entire string with fewer I/O operations
+/// by passing the string's address and length to the VMM.
+///
+/// # Parameters
+///
+/// - `s`: String to write.
+///
+/// # Safety
+///
+/// This function is unsafe for multiple reasons:
+/// - It assumes that the standard error device is present.
+/// - It assumes that the standard error device was properly initialized.
+/// - It does not prevent concurrent access to the standard error device.
+/// - The VMM must be able to read from the provided memory address.
+///
+pub unsafe fn puts(s: &str) {
+    // For very short strings, byte-by-byte is acceptable.
+    // For longer strings, use the optimized path.
+    let len: usize = s.len();
+
+    if len <= 4 {
+        // For very short strings, use byte output directly.
+        for b in s.bytes() {
+            ::arch::io::out8(::config::microvm::DEFAULT_STDOUT_PORT, b);
+        }
+    } else {
+        // Write the string pointer and length to the VMM.
+        // The VMM will read the string from guest memory.
+        let ptr: u32 = s.as_ptr() as u32;
+
+        // First write: the pointer to the string.
+        ::arch::io::out32(::config::microvm::DEFAULT_STDERR_PORT, ptr);
+        // Second write: the length of the string.
+        ::arch::io::out32(::config::microvm::DEFAULT_STDERR_PORT, len as u32);
+    }
 }
 
 ///

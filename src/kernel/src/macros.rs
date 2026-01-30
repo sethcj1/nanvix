@@ -32,21 +32,56 @@ pub static STDOUT_LOCK: Spinlock = Spinlock::new();
 ///
 macro_rules! extract_function_name {
     () => {{
-        let closure = || {};
-        let closure_type_name: &'static str = ::core::any::type_name_of_val(&closure);
+        const fn extract_fn_name(type_name: &'static str) -> &'static str {
+            let bytes: &[u8] = type_name.as_bytes();
+            let len: usize = bytes.len();
 
-        // Parse the function name from the closure type name.
-        // Format: "module::function_name::{{closure}}"
-        if let Some(start) = closure_type_name.rfind("::") {
-            let before_closure: &str = &closure_type_name[..start];
-            if let Some(func_start) = before_closure.rfind("::") {
-                &before_closure[func_start + 2..]
-            } else {
-                before_closure
+            // Find the last "::".
+            let mut last_sep: usize = 0;
+            let mut i: usize = 0;
+            while i + 1 < len {
+                if bytes[i] == b':' && bytes[i + 1] == b':' {
+                    last_sep = i;
+                }
+                i += 1;
             }
-        } else {
-            "<unknown>"
+
+            if last_sep == 0 {
+                return type_name;
+            }
+
+            // Find the second-to-last "::".
+            let mut second_last_sep: usize = 0;
+            i = 0;
+            while i + 1 < last_sep {
+                if bytes[i] == b':' && bytes[i + 1] == b':' {
+                    second_last_sep = i;
+                }
+                i += 1;
+            }
+
+            // Extract the function name between second_last_sep and last_sep.
+            let start: usize = if second_last_sep == 0 {
+                0
+            } else {
+                second_last_sep + 2
+            };
+            let end: usize = last_sep;
+
+            // SAFETY: We are slicing at valid UTF-8 boundaries (ASCII characters only).
+            unsafe {
+                core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                    bytes.as_ptr().add(start),
+                    end - start,
+                ))
+            }
         }
+
+        // Create a closure in the current function context.
+        // The type name will be: "path::to::function::{{closure}}".
+        let closure = || {};
+        let type_name: &'static str = ::core::any::type_name_of_val(&closure);
+        extract_fn_name(type_name)
     }};
 }
 

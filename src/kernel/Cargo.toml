@@ -47,7 +47,7 @@ hyperlight = [
 ]
 microvm = [
     "arch/microvm",
-    "putb",
+    "puts",
     "stdio",
     "pit",
     "dep:config",

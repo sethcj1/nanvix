@@ -1,4 +1,4 @@
-// Copyright(c) 2dThe Maintainers of Nanvix.
+// Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
 //==================================================================================================
@@ -12,11 +12,27 @@ use ::core::{
 };
 
 //==================================================================================================
-// Structures
+// Constants
 //==================================================================================================
 
-/// Kernel log device.
-pub struct Klog;
+/// Maximum buffer size for a single log message.
+/// Kept small to minimize stack usage in kernel functions.
+const KLOG_BUFFER_SIZE: usize = 128;
+
+/// Maximum log level.
+pub const MAX_LEVEL: KlogLevel = if cfg!(feature = "trace") {
+    KlogLevel::Trace
+} else if cfg!(feature = "debug") {
+    KlogLevel::Debug
+} else if cfg!(feature = "info") {
+    KlogLevel::Info
+} else if cfg!(feature = "warn") {
+    KlogLevel::Warn
+} else if cfg!(feature = "error") {
+    KlogLevel::Error
+} else {
+    KlogLevel::Panic
+};
 
 //==================================================================================================
 // Enumerations
@@ -34,23 +50,17 @@ pub enum KlogLevel {
 }
 
 //==================================================================================================
-// Constants
+// Structures
 //==================================================================================================
 
-/// Maximum log level.
-pub const MAX_LEVEL: KlogLevel = if cfg!(feature = "trace") {
-    KlogLevel::Trace
-} else if cfg!(feature = "debug") {
-    KlogLevel::Debug
-} else if cfg!(feature = "info") {
-    KlogLevel::Info
-} else if cfg!(feature = "warn") {
-    KlogLevel::Warn
-} else if cfg!(feature = "error") {
-    KlogLevel::Error
-} else {
-    KlogLevel::Panic
-};
+/// Kernel log device with buffered output.
+/// Buffers log messages and flushes them in a single I/O operation when dropped.
+pub struct Klog {
+    /// Internal buffer for accumulating log message.
+    buffer: [u8; KLOG_BUFFER_SIZE],
+    /// Current position in the buffer.
+    pos: usize,
+}
 
 //==================================================================================================
 // Implementations
@@ -73,7 +83,10 @@ impl Klog {
     /// A kernel log instance.
     ///
     pub fn get(tag: &str, level: KlogLevel, function_name: &str) -> Self {
-        let mut ret: Self = Self;
+        let mut ret: Self = Self {
+            buffer: [0u8; KLOG_BUFFER_SIZE],
+            pos: 0,
+        };
 
         // Extract just the module name from the full module path.
         let module_name: &str = tag.split("::").last().unwrap_or(tag);
@@ -81,17 +94,52 @@ impl Klog {
         let _ = write!(&mut ret, "[{level:?}][{module_name}] {function_name}(): ");
         ret
     }
+
+    /// Flushes the buffer to the output device.
+    fn flush(&self) {
+        if self.pos > 0 {
+            // SAFETY: The buffer contains valid UTF-8 data up to `pos`.
+            let s: &str =
+                unsafe { core::str::from_utf8_unchecked(&self.buffer[..self.pos]) };
+            unsafe { puts(s) };
+        }
+    }
 }
 
 impl Drop for Klog {
     fn drop(&mut self) {
-        let _ = writeln!(self);
+        // Append newline if there's room.
+        if self.pos < KLOG_BUFFER_SIZE {
+            self.buffer[self.pos] = b'\n';
+            self.pos += 1;
+        }
+        self.flush();
     }
 }
 
 impl fmt::Write for Klog {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        unsafe { puts(s) };
+        let bytes: &[u8] = s.as_bytes();
+        let available: usize = KLOG_BUFFER_SIZE - self.pos;
+        let to_copy: usize = bytes.len().min(available);
+
+        if to_copy > 0 {
+            self.buffer[self.pos..self.pos + to_copy].copy_from_slice(&bytes[..to_copy]);
+            self.pos += to_copy;
+        }
+
+        // If buffer is full and there's more data, flush and continue.
+        if bytes.len() > available {
+            self.flush();
+            self.pos = 0;
+
+            // Write remaining data directly if it doesn't fit.
+            let remaining: &str = unsafe { core::str::from_utf8_unchecked(&bytes[to_copy..]) };
+            if !remaining.is_empty() {
+                unsafe { puts(remaining) };
+            }
+        }
+
         Ok(())
     }
 }

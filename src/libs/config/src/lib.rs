@@ -209,6 +209,10 @@ pub mod microvm {
     /// I/O port that is connected to the standard input of the virtual machine.
     pub const DEFAULT_STDIN_PORT: u16 = 0xea;
 
+    /// I/O port that is connected to the standard error (logging) of the virtual machine.
+    /// This port accepts 32-bit writes containing a pointer to a null-terminated string.
+    pub const DEFAULT_STDERR_PORT: u16 = 0xeb;
+
     /// I/O port that enables the guest to invoke functionalities of the virtual machine monitor.
     pub const DEFAULT_VMM_PORT: u16 = 0x604;
 
