@@ -19,7 +19,10 @@ use ::sysapi::{
 };
 use ::syslog::trace_syscall;
 use hyperlight_guest::{
-    fs::File,
+    fs::{
+        get_fd_entry,
+        File,
+    },
     Read,
 };
 
@@ -90,9 +93,19 @@ pub unsafe extern "C" fn read(fd: c_int, buffer: *mut c_void, count: c_size_t) -
     let buffer: &mut [u8] =
         unsafe { ::core::slice::from_raw_parts_mut(buffer as *mut u8, count as usize) };
 
-    // SAFETY: fd comes from C API, validated non-negative above. We use from_raw_fd because
+    // Check if the fd is a FAT file.
+    let is_fat: bool = match get_fd_entry(fd) {
+        Ok(entry) => entry.is_fat(),
+        Err(_) => {
+            ::syslog::error!("read(): invalid file descriptor (fd={})", fd);
+            *__errno_location() = ErrorCode::BadFile.get();
+            return -1;
+        },
+    };
+
+    // SAFETY: fd comes from C API, validated above. We use from_raw_fd because
     // the fd ownership belongs to the caller, not us. We must call mem::forget on all paths.
-    let mut file: File = unsafe { File::from_raw_fd(fd) };
+    let mut file: File = unsafe { File::from_raw_fd(fd, is_fat) };
 
     let result: c_ssize_t = match file.read(buffer) {
         Ok(bytes_read) => bytes_read as c_ssize_t,

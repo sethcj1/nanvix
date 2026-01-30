@@ -5,21 +5,13 @@
 // Imports
 //==================================================================================================
 
-use crate::{
-    errno::__errno_location,
-    unistd,
-};
-use ::core::{
-    ffi,
-    slice,
-};
+use crate::errno::__errno_location;
 use ::sys::error::ErrorCode;
 use ::sysapi::{
     ffi::{
         c_char,
         c_int,
     },
-    limits::PATH_MAX,
     sys_types::{
         c_size_t,
         c_ssize_t,
@@ -36,6 +28,11 @@ use ::syslog::trace_syscall;
 ///
 /// Reads the value of a symbolic link relative to a directory file descriptor.
 ///
+/// # Note
+///
+/// FAT filesystems do not support symbolic links. This function always returns -1
+/// with errno set to EINVAL (Invalid argument) since symlinks cannot exist.
+///
 /// # Parameters
 ///
 /// - `dirfd`: Directory file descriptor.
@@ -45,8 +42,7 @@ use ::syslog::trace_syscall;
 ///
 /// # Returns
 ///
-/// Upon successful completion, `readlinkat()` returns the number of bytes read. Otherwise, it
-/// returns `-1` and sets `errno` to indicate the error.
+/// Always returns `-1` and sets `errno` to `EINVAL` because FAT does not support symlinks.
 ///
 /// # Safety
 ///
@@ -61,9 +57,10 @@ use ::syslog::trace_syscall;
 pub unsafe extern "C" fn readlinkat(
     dirfd: c_int,
     path: *const c_char,
-    buf: *mut c_char,
-    bufsize: c_size_t,
+    _buf: *mut c_char,
+    _bufsize: c_size_t,
 ) -> c_ssize_t {
+<<<<<<< HEAD
     // Attempt to convert `buf`.
     let buf: &mut [u8] = {
         // Check if `bufsize` is invalid.
@@ -117,4 +114,15 @@ pub unsafe extern "C" fn readlinkat(
             -1
         },
     }
+=======
+    ::syslog::trace!(
+        "readlinkat(): dirfd={dirfd:?}, path={path:?} - FAT does not support symlinks"
+    );
+
+    // FAT filesystem does not support symbolic links.
+    // Return EINVAL immediately without going through IPC.
+    ::syslog::debug!("readlinkat(): returning EINVAL (FAT has no symlink support)");
+    *__errno_location() = ErrorCode::InvalidArgument.get();
+    -1
+>>>>>>> 457494e4 (This mostly works)
 }
