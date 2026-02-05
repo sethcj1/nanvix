@@ -70,9 +70,10 @@ To get started with the `z` utility, run:
 ./z help
 ```
 
-### Build Commands
+### Build Commands (ALWAYS RUN):
 
 ```bash
+<<<<<<< HEAD
 # Build with previous build parameters/options (recommended)
 ./z build --with-cached-options -- all
 
@@ -86,7 +87,20 @@ To get started with the `z` utility, run:
 ./z build -- kernel          # Build kernel only
 ./z build -- all-nanvixd     # Build nanvixd only
 ./z build -- all-uservm      # Build uservm only
+=======
+/z build -- BUILD_OPT=yes LOG_LEVEL=info MACHINE=hyperlight all
+./scripts/create-fat.sh sysroot-debug/lib/python3.12  
+>>>>>>> ff1a9be5 (Simplify the mounts)
 ```
+
+Tests (ALWAYS RUN):
+```bash
+rm -rf logs ; RUST_LOG=trace ./bin/nanvixd.elf -fat lib/fat/python3.12.fat:/lib -mount src/user/hello-python/__main__.py:/__main__.py   -- sysroot-debug/bin/python3 /__main__.py
+
+cd /mount/d/hyperlight-nanvix && cargo run -- guest-examples/hello.python
+```
+
+DEBUG with the logs folder: ./logs
 
 ### Build Parameters
 
@@ -138,13 +152,32 @@ Example:
 
 ### Testing Commands
 
-#### Unit Tests
+
+
+<<<<<<< HEAD
+=======
+
+**Run specific test suites:**
 
 ```bash
-# Run all unit tests
-./z build --with-cached-options -- run-unit-tests
+# Run all system tests
+make run-nanvixd-tests
+
+# Run specific test categories
+make run-nanvixd-http-tests-c-bindings
+make run-nanvixd-http-tests-file
+make run-nanvixd-http-tests-quickjs
 ```
 
+#### Manual System Test
+
+For manual testing or debugging:
+
+```bash
+scripts/test-nanvixd.sh 127.0.0.1:8181 bin/hello-c.elf '' '[]' 'Hello, world from C!'
+```
+
+>>>>>>> ff1a9be5 (Simplify the mounts)
 #### Benchmarking
 
 ```bash
