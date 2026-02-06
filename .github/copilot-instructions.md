@@ -74,6 +74,7 @@ To get started with the `z` utility, run:
 
 ```bash
 <<<<<<< HEAD
+<<<<<<< HEAD
 # Build with previous build parameters/options (recommended)
 ./z build --with-cached-options -- all
 
@@ -91,13 +92,17 @@ To get started with the `z` utility, run:
 /z build -- BUILD_OPT=yes LOG_LEVEL=info MACHINE=hyperlight all
 ./scripts/create-fat.sh sysroot-debug/lib/python3.12  
 >>>>>>> ff1a9be5 (Simplify the mounts)
+=======
+just build
+just fat32
+just fat32-md
+>>>>>>> 29e6e4be (some updates to support variaous python loading)
 ```
 
 Tests (ALWAYS RUN):
 ```bash
-rm -rf logs ; RUST_LOG=trace ./bin/nanvixd.elf -fat lib/fat/python3.12.fat:/lib -mount src/user/hello-python/__main__.py:/__main__.py   -- sysroot-debug/bin/python3 /__main__.py
-
-cd /mount/d/hyperlight-nanvix && cargo run -- guest-examples/hello.python
+just py
+just md
 ```
 
 DEBUG with the logs folder: ./logs
@@ -152,11 +157,6 @@ Example:
 
 ### Testing Commands
 
-
-
-<<<<<<< HEAD
-=======
-
 **Run specific test suites:**
 
 ```bash
@@ -177,7 +177,6 @@ For manual testing or debugging:
 scripts/test-nanvixd.sh 127.0.0.1:8181 bin/hello-c.elf '' '[]' 'Hello, world from C!'
 ```
 
->>>>>>> ff1a9be5 (Simplify the mounts)
 #### Benchmarking
 
 ```bash
