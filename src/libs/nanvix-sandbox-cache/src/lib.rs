@@ -248,13 +248,17 @@ impl<T: Sync + Send + Default + 'static> SandboxCache<T> {
                 },
             };
 
+        // Get the actual bound address (may differ from requested when using port 0).
+        let control_plane_bind_sockaddr_actual: String =
+            control_plane_bind_socket.local_addr_string();
+
         Ok(Arc::new(Mutex::new(Self {
             config,
             running_sandboxes: HashMap::new(),
             linuxd_instances: HashMap::new(),
             control_plane_bind_socket: Some(Arc::new(Mutex::new((
                 control_plane_bind_socket,
-                control_plane_bind_sockaddr,
+                control_plane_bind_sockaddr_actual,
                 control_plane_bind_socket_type,
             )))),
             #[cfg(not(feature = "single-process"))]
@@ -497,12 +501,30 @@ impl<T: Sync + Send + Default + 'static> SandboxCache<T> {
                 // network namespace, so we assign them right after setting up the netns.
                 #[cfg(not(feature = "single-process"))]
                 let netns_info: Option<NetnsInfo> = uninitialized_sandbox.netns_info();
+
+                // For control plane connect address, use the actual bound address from the
+                // stored listener (handles TCP port 0 auto-assignment correctly).
+                #[cfg(feature = "single-process")]
+                let (control_plane_bind_sockaddr, control_plane_connect_sockaddr): (
+                    String,
+                    String,
+                ) = {
+                    let locked = self
+                        .control_plane_bind_socket
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("control plane socket not initialized"))?
+                        .lock()
+                        .await;
+                    let actual_addr: String = locked.1.clone();
+                    (actual_addr.clone(), actual_addr)
+                };
+
+                #[cfg(not(feature = "single-process"))]
                 let (control_plane_bind_sockaddr, control_plane_connect_sockaddr): (
                     String,
                     String,
                 ) = (control_plane_sockaddr_builder)(
                     self.config.tmp_directory(),
-                    #[cfg(not(feature = "single-process"))]
                     netns_info.clone(),
                 )?;
                 let user_vm_sockaddr: String = (user_vm_sockaddr_builder)(

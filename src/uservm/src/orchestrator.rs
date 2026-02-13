@@ -5,6 +5,7 @@
 // Imports
 //==================================================================================================
 
+#[cfg(unix)]
 use crate::vmm::KILL_SIGNAL;
 use ::anyhow::Result;
 use ::std::{
@@ -251,8 +252,11 @@ impl Orchestrator {
                             SHUTDOWN_TIMEOUT.as_millis()
                         );
                         // Forcefully terminate the vCPU thread.
-                        let pthread_id: libc::pthread_t = self.vcpu_tid as libc::pthread_t;
-                        unsafe { ::libc::pthread_kill(pthread_id, KILL_SIGNAL) };
+                        #[cfg(unix)]
+                        {
+                            let pthread_id: libc::pthread_t = self.vcpu_tid as libc::pthread_t;
+                            unsafe { ::libc::pthread_kill(pthread_id, KILL_SIGNAL) };
+                        }
                         break;
                     },
                 }
@@ -503,16 +507,22 @@ impl Orchestrator {
                         debug!("try_receive_from_io_thread(): waiting {:?} before killing vcpu thread", crate::vmm::SHUTDOWN_GRACE_PERIOD);
                         ::std::thread::sleep(crate::vmm::SHUTDOWN_GRACE_PERIOD);
                         debug!("try_receive_from_io_thread(): killing vcpu thread id: {}", self.vcpu_tid);
-                        let pthread_id: libc::pthread_t = self.vcpu_tid as libc::pthread_t;
-                        unsafe { ::libc::pthread_kill(pthread_id, KILL_SIGNAL) };
+                        #[cfg(unix)]
+                        {
+                            let pthread_id: libc::pthread_t = self.vcpu_tid as libc::pthread_t;
+                            unsafe { ::libc::pthread_kill(pthread_id, KILL_SIGNAL) };
+                        }
                         self.state = State::ShuttingDown;
                         Ok(Continue(()))
                     } else {
                         // SAFETY: we call pthread_kill on a non-zero TID that we have received from
                         // the VCPU thread after boot, so this is safe.
-                        let pthread_id: libc::pthread_t = self.vcpu_tid as libc::pthread_t;
                         debug!("try_receive_from_io_thread(): signaling to vcpu thread (tid={})", self.vcpu_tid);
-                        unsafe { ::libc::pthread_kill(pthread_id, crate::vmm::INTERRUPT_SIGNAL) };
+                        #[cfg(unix)]
+                        {
+                            let pthread_id: libc::pthread_t = self.vcpu_tid as libc::pthread_t;
+                            unsafe { ::libc::pthread_kill(pthread_id, crate::vmm::INTERRUPT_SIGNAL) };
+                        }
 
                         // Transition to shutting down state.
                         self.state = State::ShuttingDown;

@@ -26,6 +26,7 @@ pub enum SocketType {
     /// TCP socket.
     Tcp,
     /// Unix socket.
+    #[cfg(unix)]
     Unix,
 }
 
@@ -52,6 +53,7 @@ impl SocketType {
     pub fn to_str(&self) -> &'static str {
         match self {
             SocketType::Tcp => Self::TCP_STR,
+            #[cfg(unix)]
             SocketType::Unix => Self::UNIX_STR,
         }
     }
@@ -63,6 +65,7 @@ impl FromStr for SocketType {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
             Self::TCP_STR => Ok(SocketType::Tcp),
+            #[cfg(unix)]
             Self::UNIX_STR => Ok(SocketType::Unix),
             typ => {
                 let reason: String = format!("unknown socket type '{typ}'");

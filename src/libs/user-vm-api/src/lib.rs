@@ -152,6 +152,7 @@ impl NewUserVm {
     ) -> Result<Self> {
         // Check if the socket address length is invalid.
         let sockaddr_len: usize = gateway_sockaddr.len();
+        #[cfg(unix)]
         if (gateway_socket_type == SocketType::Unix)
             && (sockaddr_len > SocketAddr::UNIX_SOCKADDR_MAX_LEN)
         {
@@ -162,7 +163,8 @@ impl NewUserVm {
             );
             error!("NewUserVm::new(): {reason}");
             return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
-        } else if (gateway_socket_type == SocketType::Tcp)
+        }
+        if (gateway_socket_type == SocketType::Tcp)
             && (sockaddr_len > SocketAddr::TCP_SOCKADDR_MAX_LEN)
         {
             let reason: String = format!(

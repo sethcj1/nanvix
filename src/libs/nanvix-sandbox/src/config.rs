@@ -21,6 +21,7 @@ use ::std::{
     fs,
     path::PathBuf,
 };
+#[cfg(unix)]
 use ::syslog::error;
 use ::tokio::time::Duration;
 use ::user_vm_api::UserVmIdentifier;
@@ -71,6 +72,7 @@ pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 ///
 /// TODO: replace this with `libc::UNIX_PATH_MAX` when it becomes available.
 ///
+#[cfg(unix)]
 const UNIX_PATH_MAX: usize = 108;
 
 ///
@@ -226,22 +228,32 @@ pub fn control_plane_sockaddr_builder(
         return Ok((bind_addr, connect_addr));
     }
 
-    let unix_socket_name: String =
-        format!("{tmp_str}/{NAMED_RESOURCE_PREFIX}:cp{UNIX_SOCKET_SUFFIX}");
-
-    // Check if socket name exceeds the maximum length.
-    if unix_socket_name.len() > UNIX_PATH_MAX {
-        let error: String = format!(
-            "unix socket name '{unix_socket_name}' exceeds maximum length ({:?} > {:?})",
-            unix_socket_name.len(),
-            UNIX_PATH_MAX
-        );
-        error!("control_plane_sockaddr_builder(): {error}");
-        anyhow::bail!(error);
+    // On non-Unix platforms, use TCP loopback with port 0 (auto-assigned).
+    #[cfg(not(unix))]
+    {
+        let _ = tmp_str;
+        return Ok(("127.0.0.1:0".to_string(), "127.0.0.1:0".to_string()));
     }
 
-    // In non-L2 deployments, bind and connect socket addresses are the same.
-    Ok((unix_socket_name.clone(), unix_socket_name))
+    #[cfg(unix)]
+    {
+        let unix_socket_name: String =
+            format!("{tmp_str}/{NAMED_RESOURCE_PREFIX}:cp{UNIX_SOCKET_SUFFIX}");
+
+        // Check if socket name exceeds the maximum length.
+        if unix_socket_name.len() > UNIX_PATH_MAX {
+            let error: String = format!(
+                "unix socket name '{unix_socket_name}' exceeds maximum length ({:?} > {:?})",
+                unix_socket_name.len(),
+                UNIX_PATH_MAX
+            );
+            error!("control_plane_sockaddr_builder(): {error}");
+            anyhow::bail!(error);
+        }
+
+        // In non-L2 deployments, bind and connect socket addresses are the same.
+        Ok((unix_socket_name.clone(), unix_socket_name))
+    }
 }
 
 ///
@@ -278,21 +290,32 @@ pub fn user_vm_sockaddr_builder(
         ));
     }
 
-    let unix_socket_name: String =
-        format!("{tmp_str}/{NAMED_RESOURCE_PREFIX}:{tenant_id}:uvm{UNIX_SOCKET_SUFFIX}");
-
-    // Check if socket name exceeds the maximum length.
-    if unix_socket_name.len() > UNIX_PATH_MAX {
-        let error: String = format!(
-            "unix socket name '{unix_socket_name}' exceeds maximum length ({:?} > {:?})",
-            unix_socket_name.len(),
-            UNIX_PATH_MAX
-        );
-        error!("user_vm_sockaddr_builder(): {error}");
-        anyhow::bail!(error);
+    // On non-Unix platforms, use TCP loopback with a fixed port for user VM connections.
+    #[cfg(not(unix))]
+    {
+        let _ = tmp_str;
+        let _ = tenant_id;
+        return Ok("127.0.0.1:48000".to_string());
     }
 
-    Ok(unix_socket_name)
+    #[cfg(unix)]
+    {
+        let unix_socket_name: String =
+            format!("{tmp_str}/{NAMED_RESOURCE_PREFIX}:{tenant_id}:uvm{UNIX_SOCKET_SUFFIX}");
+
+        // Check if socket name exceeds the maximum length.
+        if unix_socket_name.len() > UNIX_PATH_MAX {
+            let error: String = format!(
+                "unix socket name '{unix_socket_name}' exceeds maximum length ({:?} > {:?})",
+                unix_socket_name.len(),
+                UNIX_PATH_MAX
+            );
+            error!("user_vm_sockaddr_builder(): {error}");
+            anyhow::bail!(error);
+        }
+
+        Ok(unix_socket_name)
+    }
 }
 
 ///
@@ -339,21 +362,35 @@ pub fn gateway_sockaddr_builder(
         },
     }
 
-    let sandbox_id: u32 = sandbox_id.into();
-    let unix_socket_name: String = format!(
-        "{tmp_str}/{NAMED_RESOURCE_PREFIX}:{tenant_id}:gw-{sandbox_id}{UNIX_SOCKET_SUFFIX}"
-    );
-
-    // Check if socket name exceeds the maximum length.
-    if unix_socket_name.len() > UNIX_PATH_MAX {
-        let error: String = format!(
-            "unix socket name '{unix_socket_name}' exceeds maximum length ({:?} > {:?})",
-            unix_socket_name.len(),
-            UNIX_PATH_MAX
-        );
-        error!("gateway_sockaddr_builder(): {error}");
-        anyhow::bail!(error);
+    // On non-Unix platforms, use TCP loopback with a deterministic port per sandbox.
+    #[cfg(not(unix))]
+    {
+        let sandbox_id_num: u32 = sandbox_id.into();
+        // Constrain to valid ephemeral port range (49152-65535).
+        let port: u32 = 49152 + (sandbox_id_num % 16384);
+        let _ = tmp_str;
+        let _ = tenant_id;
+        return Ok(format!("127.0.0.1:{}", port));
     }
 
-    Ok(unix_socket_name)
+    #[cfg(unix)]
+    {
+        let sandbox_id: u32 = sandbox_id.into();
+        let unix_socket_name: String = format!(
+            "{tmp_str}/{NAMED_RESOURCE_PREFIX}:{tenant_id}:gw-{sandbox_id}{UNIX_SOCKET_SUFFIX}"
+        );
+
+        // Check if socket name exceeds the maximum length.
+        if unix_socket_name.len() > UNIX_PATH_MAX {
+            let error: String = format!(
+                "unix socket name '{unix_socket_name}' exceeds maximum length ({:?} > {:?})",
+                unix_socket_name.len(),
+                UNIX_PATH_MAX
+            );
+            error!("gateway_sockaddr_builder(): {error}");
+            anyhow::bail!(error);
+        }
+
+        Ok(unix_socket_name)
+    }
 }

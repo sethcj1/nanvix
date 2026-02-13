@@ -2,4 +2,5 @@
 // Licensed under the MIT License.
 
 mod tcp;
+#[cfg(unix)]
 mod unix;

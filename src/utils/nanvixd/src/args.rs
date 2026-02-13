@@ -254,14 +254,17 @@ impl Args {
         // If we deploy the Linux Daemon (linuxd) in an L2 VM, we need to make sure that all socket
         // types are set to TCP.
         if l2 {
+            #[cfg(unix)]
             if control_plane_socket_type == Some(SocketType::Unix) {
                 anyhow::bail!("control-plane must use a tcp socket in l2 deployments");
             }
 
+            #[cfg(unix)]
             if gateway_socket_type == Some(SocketType::Unix) {
                 anyhow::bail!("gateway must use a tcp socket in l2 deployments");
             }
 
+            #[cfg(unix)]
             if system_vm_socket_type == Some(SocketType::Unix) {
                 anyhow::bail!("system vm must use a tcp socket in l2 deployments");
             }
@@ -519,7 +522,11 @@ Options:
     /// The control plane socket type.
     ///
     pub fn control_plane_socket_type(&self) -> SocketType {
-        self.control_plane_socket_type.unwrap_or(SocketType::Unix)
+        #[cfg(unix)]
+        let default: SocketType = SocketType::Unix;
+        #[cfg(not(unix))]
+        let default: SocketType = SocketType::Tcp;
+        self.control_plane_socket_type.unwrap_or(default)
     }
 
     ///
@@ -532,7 +539,11 @@ Options:
     /// The gateway socket type.
     ///
     pub fn gateway_socket_type(&self) -> SocketType {
-        self.gateway_socket_type.unwrap_or(SocketType::Unix)
+        #[cfg(unix)]
+        let default: SocketType = SocketType::Unix;
+        #[cfg(not(unix))]
+        let default: SocketType = SocketType::Tcp;
+        self.gateway_socket_type.unwrap_or(default)
     }
 
     ///
@@ -545,7 +556,11 @@ Options:
     /// The system VM socket type.
     ///
     pub fn system_vm_socket_type(&self) -> SocketType {
-        self.system_vm_socket_type.unwrap_or(SocketType::Unix)
+        #[cfg(unix)]
+        let default: SocketType = SocketType::Unix;
+        #[cfg(not(unix))]
+        let default: SocketType = SocketType::Tcp;
+        self.system_vm_socket_type.unwrap_or(default)
     }
 
     ///

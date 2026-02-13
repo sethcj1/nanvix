@@ -7,7 +7,6 @@
 
 use crate::SocketStream;
 use ::std::{
-    fs,
     io::{
         Error,
         Result,
@@ -21,6 +20,9 @@ use ::syslog::{
 use ::tokio::net::{
     TcpListener,
     TcpStream,
+};
+#[cfg(unix)]
+use ::tokio::net::{
     UnixListener,
     UnixStream,
 };
@@ -40,6 +42,7 @@ pub enum SocketListener {
         addr: SocketAddr,
     },
     /// Unix socket.
+    #[cfg(unix)]
     Unix {
         /// Unix listener.
         listener: UnixListener,
@@ -53,6 +56,23 @@ pub enum SocketListener {
 //==================================================================================================
 
 impl SocketListener {
+    ///
+    /// # Description
+    ///
+    /// Returns the actual locally-bound address as a string.
+    ///
+    /// For TCP sockets, this returns the IP:port address (which may differ from the
+    /// requested address if port 0 was used for auto-assignment).
+    /// For Unix sockets, this returns the socket path.
+    ///
+    pub fn local_addr_string(&self) -> String {
+        match self {
+            SocketListener::Tcp { addr, .. } => addr.to_string(),
+            #[cfg(unix)]
+            SocketListener::Unix { path, .. } => path.clone(),
+        }
+    }
+
     ///
     /// # Description
     ///
@@ -85,6 +105,7 @@ impl SocketListener {
                 Ok(SocketStream::Tcp(stream))
             },
             // Unix socket.
+            #[cfg(unix)]
             SocketListener::Unix {
                 listener,
                 path: _path,
@@ -112,10 +133,11 @@ impl Drop for SocketListener {
                 listener: _,
                 addr: _,
             } => {},
+            #[cfg(unix)]
             SocketListener::Unix { listener: _, path } => {
                 // Remove underlying socket file, because dropping the listener just closes the file
                 // descriptor.
-                if let Err(error) = fs::remove_file(path.clone()) {
+                if let Err(error) = ::std::fs::remove_file(path.clone()) {
                     error!("drop(): {error}")
                 }
             },

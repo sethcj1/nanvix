@@ -7,6 +7,7 @@
 
 use ::syslog::error;
 use anyhow::Result;
+#[cfg(unix)]
 use libc::{
     cpu_set_t,
     sched_setaffinity,
@@ -14,10 +15,9 @@ use libc::{
     CPU_ZERO,
 };
 use serde::Deserialize;
-use std::{
-    mem,
-    str::FromStr,
-};
+use std::str::FromStr;
+#[cfg(unix)]
+use std::mem;
 
 //==================================================================================================
 // Structures
@@ -67,6 +67,7 @@ fn parse_cpu_mask(mask: &str) -> Result<Vec<usize>> {
 }
 
 /// Pins the current thread to a given CPU set parsed from a mask string.
+#[cfg(unix)]
 fn pin_current_thread_to_mask(mask: &str) -> Result<()> {
     match parse_cpu_mask(mask) {
         Ok(cpus) => unsafe {
@@ -84,6 +85,21 @@ fn pin_current_thread_to_mask(mask: &str) -> Result<()> {
                 return Err(anyhow::anyhow!("Failed to set CPU affinity for thread"));
             }
 
+            Ok(())
+        },
+        Err(e) => {
+            error!("Failed to parse CPU mask '{mask}': {e}");
+            Err(anyhow::anyhow!("Failed to parse CPU mask"))
+        },
+    }
+}
+
+/// Pins the current thread to a given CPU set parsed from a mask string.
+#[cfg(not(unix))]
+fn pin_current_thread_to_mask(mask: &str) -> Result<()> {
+    match parse_cpu_mask(mask) {
+        Ok(_cpus) => {
+            ::syslog::warn!("CPU pinning is not supported on this platform (mask={mask})");
             Ok(())
         },
         Err(e) => {

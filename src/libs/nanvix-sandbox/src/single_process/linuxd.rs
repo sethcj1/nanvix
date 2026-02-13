@@ -28,7 +28,6 @@ use ::std::mem;
 use ::syscomm::{
     SocketListener,
     SocketStream,
-    SocketType,
     UnboundSocket,
     WriteAll,
 };
@@ -117,7 +116,7 @@ impl LinuxDaemon {
         }
 
         // Create a socket to listen for user VM connections.
-        let user_vm_listener: SocketListener = UnboundSocket::new(SocketType::Unix)
+        let user_vm_listener: SocketListener = UnboundSocket::new(args.system_vm_socket_info().1)
             .bind(&args.system_vm_socket_info().0)
             .await
             .map_err(|e| {

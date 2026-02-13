@@ -2,14 +2,21 @@
 // Licensed under the MIT License.
 
 //==================================================================================================
-// Configuration
+// Public Modules (available on all platforms)
 //==================================================================================================
+
+pub mod args;
+pub mod config;
+pub mod syscalls;
+
+//==================================================================================================
+// Unix-only implementation
+//==================================================================================================
+
+#[cfg(unix)]
+mod unix_impl {
 
 extern crate alloc;
-
-//==================================================================================================
-// Imports
-//==================================================================================================
 
 use crate::{
     config::{
@@ -95,28 +102,6 @@ use ::user_vm_api::{
     UserVmIdentifier,
     NEW_USER_VM_MESSAGE_LEN,
 };
-
-//==================================================================================================
-// Private Modules
-//==================================================================================================
-
-mod assemble;
-mod error;
-mod linux;
-mod message;
-mod time;
-mod user_vm_event;
-mod user_vm_handle;
-mod venv;
-mod worker_thread;
-
-//==================================================================================================
-// Public Modules
-//==================================================================================================
-
-pub mod args;
-pub mod config;
-pub mod syscalls;
 
 //==================================================================================================
 // Constants
@@ -826,3 +811,326 @@ pub fn build_error(tid: ThreadIdentifier, error: ErrorCode) -> Message {
         [0u8; Message::PAYLOAD_SIZE],
     )
 }
+
+} // mod unix_impl
+
+//==================================================================================================
+// Private Modules (Unix-only)
+//==================================================================================================
+
+#[cfg(unix)]
+mod assemble;
+#[cfg(unix)]
+mod error;
+#[cfg(unix)]
+mod linux;
+#[cfg(unix)]
+mod message;
+#[cfg(unix)]
+mod time;
+#[cfg(unix)]
+mod user_vm_event;
+#[cfg(unix)]
+mod user_vm_handle;
+#[cfg(unix)]
+mod venv;
+#[cfg(unix)]
+mod worker_thread;
+
+//==================================================================================================
+// Re-exports
+//==================================================================================================
+
+#[cfg(unix)]
+pub use unix_impl::*;
+
+//==================================================================================================
+// Non-Unix stubs
+//==================================================================================================
+
+#[cfg(not(unix))]
+mod non_unix {
+
+use crate::syscalls::SyscallTable;
+use ::control_plane_api::NanvixdControlMessage;
+use ::std::{
+    str::FromStr,
+    sync::Arc,
+};
+use ::sys::error::{
+    Error,
+    ErrorCode,
+};
+use ::syscomm::{
+    ReadExact,
+    SocketListener,
+    SocketStream,
+    SocketType,
+    UnboundSocket,
+};
+use ::syslog::{
+    debug,
+    error,
+    info,
+    trace,
+};
+use ::tokio::time::timeout;
+use ::user_vm_api::NEW_USER_VM_MESSAGE_LEN;
+
+///
+/// # Description
+///
+/// Maximum number of messages that can be queued in a channel to a worker thread.
+///
+pub const WORKER_THREAD_CHANNEL_CAPACITY: usize = 1024;
+
+///
+/// # Description
+///
+/// Timeout for connecting to the control plane.
+///
+const CONTROL_PLANE_CONNECT_TIMEOUT: ::tokio::time::Duration =
+    ::tokio::time::Duration::from_secs(60);
+
+///
+/// # Description
+///
+/// Linux daemon for non-Unix platforms (single-process mode).
+///
+/// This is a minimal implementation that handles the connection protocol
+/// (control plane, user VM registration, gateway binding) without processing
+/// actual system calls, since system call handling relies on Unix-specific
+/// functionality.
+///
+pub struct LinuxDaemon<T: Sync + Send + 'static> {
+    _syscall_table: Arc<SyscallTable<T>>,
+    control_plane_sockaddr: String,
+    control_plane_sockaddr_type: SocketType,
+    user_vm_listener: SocketListener,
+}
+
+impl<T: Sync + Send + 'static> LinuxDaemon<T> {
+    pub fn init(
+        syscall_table: Arc<SyscallTable<T>>,
+        control_plane_sockaddr: &str,
+        control_plane_sockaddr_type: &str,
+        user_vm_listener: SocketListener,
+        _in_l2: bool,
+    ) -> Result<Self, Error> {
+        let control_plane_sockaddr_type_parsed: SocketType =
+            match SocketType::from_str(control_plane_sockaddr_type) {
+                Ok(socket_type) => socket_type,
+                Err(parse_error) => {
+                    error!(
+                        "failed to parse control-plane socket type (socket_type={}, \
+                         error={parse_error:?})",
+                        control_plane_sockaddr_type
+                    );
+                    return Err(Error::new(
+                        ErrorCode::InvalidArgument,
+                        "failed to parse control-plane socket type",
+                    ));
+                },
+            };
+
+        Ok(Self {
+            _syscall_table: syscall_table,
+            control_plane_sockaddr: control_plane_sockaddr.to_string(),
+            control_plane_sockaddr_type: control_plane_sockaddr_type_parsed,
+            user_vm_listener,
+        })
+    }
+
+    pub async fn run(self) -> Result<(), Error> {
+        // Connect to control plane.
+        let unbound_socket: UnboundSocket = UnboundSocket::new(self.control_plane_sockaddr_type);
+        let mut control_plane_stream: SocketStream = match timeout(
+            CONTROL_PLANE_CONNECT_TIMEOUT,
+            unbound_socket.connect(&self.control_plane_sockaddr),
+        )
+        .await
+        {
+            Ok(Ok(socket)) => {
+                info!("Connected to control plane on: {:?}", self.control_plane_sockaddr);
+                socket
+            },
+            Ok(Err(e)) => {
+                error!(
+                    "run(): failed to connect to control-plane (addr={}, error={e:?})",
+                    self.control_plane_sockaddr
+                );
+                return Err(Error::new(ErrorCode::TryAgain, "failed to connect to control-plane"));
+            },
+            Err(_elapsed) => {
+                error!("run(): timeout waiting to connect to control-plane");
+                return Err(Error::new(
+                    ErrorCode::OperationTimedOut,
+                    "timeout waiting to connect to control-plane",
+                ));
+            },
+        };
+
+        let mut control_plane_buffer: [u8; ::std::mem::size_of::<NanvixdControlMessage>()] =
+            [0u8; ::std::mem::size_of::<NanvixdControlMessage>()];
+        let mut control_plane_buffer_filled: usize = 0;
+
+        'main_loop: loop {
+            tokio::select! {
+                // Monitor control plane for shutdown commands.
+                result = control_plane_stream.read(
+                    &mut control_plane_buffer[control_plane_buffer_filled..]
+                ) => {
+                    match result {
+                        Ok(0) => {
+                            debug!("run(): control-plane disconnected");
+                            break 'main_loop;
+                        },
+                        Ok(n) => {
+                            control_plane_buffer_filled += n;
+
+                            if control_plane_buffer_filled == control_plane_buffer.len() {
+                                let msg: NanvixdControlMessage =
+                                    NanvixdControlMessage::try_from_bytes(
+                                        &control_plane_buffer,
+                                    )
+                                    .map_err(|e| {
+                                        error!(
+                                            "run(): failed parsing control-plane message \
+                                             (error={e:?})"
+                                        );
+                                        Error::new(ErrorCode::IoErr, "failed parsing control-plane message")
+                                    })?;
+
+                                match msg.cmd() {
+                                    ::control_plane_api::NanvixdCommand::Shutdown => {
+                                        info!(
+                                            "linuxd received shutdown message from control-plane"
+                                        );
+                                        break 'main_loop;
+                                    },
+                                    #[allow(unreachable_patterns)]
+                                    _ => {
+                                        control_plane_buffer.fill(0);
+                                        control_plane_buffer_filled = 0;
+                                        error!(
+                                            "received unexpected command from control-plane \
+                                             (cmd={:?})",
+                                            msg.cmd()
+                                        );
+                                    },
+                                }
+                            }
+                        },
+                        Err(e) => {
+                            error!("run(): failed reading from control-plane (error={e:?})");
+                            return Err(Error::new(
+                                ErrorCode::IoErr,
+                                "failed reading from control-plane",
+                            ));
+                        },
+                    }
+                },
+
+                // Accept user VM connections.
+                result = self.user_vm_listener.accept() => {
+                    match result {
+                        Ok(mut user_vm_stream) => {
+                            trace!("run(): accepted connection from user VM");
+
+                            // Read the NewUserVm registration message.
+                            let mut payload: [u8; NEW_USER_VM_MESSAGE_LEN] =
+                                [0u8; NEW_USER_VM_MESSAGE_LEN];
+                            if let Err(e) = user_vm_stream.read_exact(&mut payload).await {
+                                error!(
+                                    "run(): failed to read NewUserVm message (error={e:?})"
+                                );
+                                continue 'main_loop;
+                            }
+
+                            let new_msg: ::user_vm_api::NewUserVm =
+                                match ::user_vm_api::NewUserVm::try_from_bytes(&payload) {
+                                    Ok(msg) => msg,
+                                    Err(e) => {
+                                        error!(
+                                            "run(): failed to parse NewUserVm message \
+                                             (error={e:?})"
+                                        );
+                                        continue 'main_loop;
+                                    },
+                                };
+
+                            let user_vm_id = new_msg.id();
+                            let gateway_sockaddr: String =
+                                new_msg.gateway_sockaddr().to_string();
+                            let gateway_socket_type: SocketType =
+                                *new_msg.gateway_socket_type();
+
+                            debug!(
+                                "run(): registered user VM (vm_id={user_vm_id}, \
+                                 gateway={gateway_sockaddr})"
+                            );
+
+                            // Bind the gateway listener for this user VM.
+                            let gateway_socket: UnboundSocket =
+                                UnboundSocket::new(gateway_socket_type);
+                            match gateway_socket.bind(&gateway_sockaddr).await {
+                                Ok(gateway_listener) => {
+                                    // Spawn a task that keeps the gateway listener alive
+                                    // and accepts a single connection, then holds it open.
+                                    tokio::spawn(async move {
+                                        trace!(
+                                            "gateway listener bound (vm_id={user_vm_id}, \
+                                             addr={gateway_sockaddr})"
+                                        );
+                                        match gateway_listener.accept().await {
+                                            Ok(_stream) => {
+                                                debug!(
+                                                    "gateway connection accepted \
+                                                     (vm_id={user_vm_id})"
+                                                );
+                                                // Hold user VM stream + gateway stream alive
+                                                // until the user VM disconnects. We just
+                                                // wait on the user VM stream for disconnect.
+                                                let mut discard: [u8; 1] = [0u8; 1];
+                                                let _ = user_vm_stream
+                                                    .read_exact(&mut discard)
+                                                    .await;
+                                                debug!(
+                                                    "user VM disconnected \
+                                                     (vm_id={user_vm_id})"
+                                                );
+                                            },
+                                            Err(e) => {
+                                                error!(
+                                                    "gateway accept failed \
+                                                     (vm_id={user_vm_id}, error={e:?})"
+                                                );
+                                            },
+                                        }
+                                    });
+                                },
+                                Err(e) => {
+                                    error!(
+                                        "run(): failed to bind gateway listener \
+                                         (addr={gateway_sockaddr}, error={e:?})"
+                                    );
+                                },
+                            }
+                        },
+                        Err(e) => {
+                            error!("run(): error accepting user VM connection (error={e:?})");
+                        },
+                    }
+                },
+            }
+        }
+
+        info!("linuxd disconnected");
+        Ok(())
+    }
+}
+
+} // mod non_unix
+
+#[cfg(not(unix))]
+pub use non_unix::*;
