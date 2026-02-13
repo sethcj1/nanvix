@@ -40,10 +40,7 @@ use ::nanvix_sandbox_cache::{
     SandboxCacheConfig,
 };
 use ::std::{
-    io::{
-        ErrorKind,
-        Read,
-    },
+    io::Read,
     sync::Arc,
 };
 #[cfg(unix)]
