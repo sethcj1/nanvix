@@ -20,6 +20,7 @@
 //==================================================================================================
 
 use ::anyhow::Result;
+#[cfg(unix)]
 use ::libc::{
     c_int,
     sigaction,
@@ -43,9 +44,12 @@ use ::std::{
         ErrorKind,
         Read,
     },
+    sync::Arc,
+};
+#[cfg(unix)]
+use ::std::{
     mem,
     ptr,
-    sync::Arc,
 };
 use ::syslog::{
     error,
@@ -57,11 +61,6 @@ use ::tokio::{
         self,
         AsyncWriteExt,
         Stdout,
-    },
-    signal::unix::{
-        signal,
-        Signal,
-        SignalKind,
     },
     sync::{
         mpsc,
@@ -86,6 +85,7 @@ const DEFAULT_APP_NAME: &str = "nanvixd-terminal";
 const IO_BUFFER_SIZE: usize = 1;
 
 /// Signal used to interrupt blocking operations in stdin thread.
+#[cfg(unix)]
 const INTERRUPT_SIGNAL: c_int = SIGUSR1;
 
 //==================================================================================================
@@ -149,10 +149,9 @@ impl<T: Sync + Send + Clone + Default + 'static> Terminal<T> {
         app_name: Option<&str>,
         guest_binary_path: &str,
         guest_binary_args: &str,
-    ) -> Result<i32> {
+    ) -> Result<()> {
         let sandbox_cache: Arc<Mutex<SandboxCache<T>>> =
             SandboxCache::new(self.config.clone()).await?;
-        let mut signals: Signal = signal(SignalKind::interrupt())?;
 
         let tenant_id: String = match tenant_id {
             Some(s) => s.to_owned(),
@@ -281,7 +280,7 @@ impl<T: Sync + Send + Clone + Default + 'static> Terminal<T> {
                     gateway_stream_tx = None;
                     // Continue reading from gateway until it closes.
                 },
-                _ = signals.recv() => {
+                _ = tokio::signal::ctrl_c() => {
                     info!("received exit signal, stopping...");
                     break Ok(());
                 }
@@ -292,11 +291,18 @@ impl<T: Sync + Send + Clone + Default + 'static> Terminal<T> {
         // Terminate the sandbox and retrieve the exit code.
         let exit_code: i32 = sandbox_cache.lock().await.kill(uservm_id).await?;
 
-        // Send SIGUSR1 signal to stdin thread to interrupt the blocking read operation.
-        // SAFETY: The thread ID is valid and was obtained from the stdin thread itself.
-        let kill_result: i32 = unsafe { libc::pthread_kill(stdin_thread_id, SIGUSR1) };
-        if kill_result != 0 {
-            error!("failed to send signal to stdin thread: error code {kill_result}");
+        // Send signal to stdin thread to interrupt the blocking read operation.
+        #[cfg(unix)]
+        {
+            // SAFETY: The thread ID is valid and was obtained from the stdin thread itself.
+            let kill_result: i32 = unsafe { libc::pthread_kill(stdin_thread_id, SIGUSR1) };
+            if kill_result != 0 {
+                error!("failed to send signal to stdin thread: error code {kill_result}");
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = stdin_thread_id; // suppress unused warning
         }
 
         // Return the exit code if the session ended normally, otherwise propagate the error.
@@ -319,11 +325,14 @@ impl<T: Sync + Send + Clone + Default + 'static> Terminal<T> {
         thread_id_tx: UnboundedSender<u64>,
         eof_tx: UnboundedSender<()>,
     ) {
+        #[cfg(unix)]
         install_signal_handler();
 
         // Send thread ID back to the main task.
-        // SAFETY: Calling pthread_self is safe as it only reads the thread ID.
+        #[cfg(unix)]
         let thread_id: u64 = unsafe { libc::pthread_self() };
+        #[cfg(not(unix))]
+        let thread_id: u64 = 0;
         if thread_id_tx.send(thread_id).is_err() {
             error!("failed to send thread ID: channel closed.");
             return;
@@ -390,6 +399,7 @@ impl<T: Sync + Send + Clone + Default + 'static> Terminal<T> {
 /// to be interrupted and return EINTR, allowing the thread to exit gracefully or handle the
 /// interruption as needed. The handler itself performs no action.
 ///
+#[cfg(unix)]
 extern "C" fn stdin_thread_signal_handler(_: i32) {}
 
 ///
@@ -413,6 +423,7 @@ extern "C" fn stdin_thread_signal_handler(_: i32) {}
 /// EINTR. This allows graceful shutdown of the stdin thread.
 ///
 ///
+#[cfg(unix)]
 fn install_signal_handler() {
     // SAFETY: We install a signal handler that is a no-op so this is safe.
     let ret: c_int = unsafe {

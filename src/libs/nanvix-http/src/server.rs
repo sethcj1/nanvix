@@ -32,11 +32,6 @@ use ::tokio::{
         TcpListener,
         TcpStream,
     },
-    signal::unix::{
-        signal,
-        Signal,
-        SignalKind,
-    },
     sync::Mutex,
 };
 
@@ -114,7 +109,6 @@ impl<T: Send + Sync + Default + Clone + 'static> HttpServer<T> {
         // readiness to probe nanvixd's readiness.
         let sandbox_cache: Arc<Mutex<SandboxCache<T>>> =
             SandboxCache::new(self.config.clone()).await?;
-        let mut signals: Signal = signal(SignalKind::interrupt())?;
         let http_listener: TcpListener = TcpListener::bind(&self.sockaddr).await?;
 
         loop {
@@ -149,7 +143,7 @@ impl<T: Send + Sync + Default + Clone + 'static> HttpServer<T> {
                         },
                     }
                 },
-                _ = signals.recv() => {
+                _ = tokio::signal::ctrl_c() => {
                     info!("received exit signal, stopping...");
                     let sandbox_cache_clone: Arc<Mutex<SandboxCache<T>>> = sandbox_cache.clone();
                     let mut cache_guard = sandbox_cache_clone.lock().await;

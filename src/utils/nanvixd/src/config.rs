@@ -37,7 +37,18 @@ pub const DEFAULT_LOG_DIRECTORY: &str = "./logs";
 ///
 /// Default path to the temporary directory.
 ///
+#[cfg(unix)]
 pub const DEFAULT_TMP_DIRECTORY: &str = "/tmp";
+
+///
+/// # Description
+///
+/// Returns the default temporary directory for the current platform.
+///
+#[cfg(not(unix))]
+pub fn default_tmp_directory() -> String {
+    std::env::temp_dir().to_string_lossy().to_string()
+}
 
 ///
 /// # Description

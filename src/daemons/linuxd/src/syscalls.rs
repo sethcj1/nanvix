@@ -1,6 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+// Full implementation with POSIX type aliases and default syscall handlers.
+#[cfg(unix)]
+mod implementation {
+
 //==================================================================================================
 // Function Type Aliases
 //==================================================================================================
@@ -1841,6 +1845,40 @@ impl<T> SyscallTable<T> {
     }
 }
 
+impl Default for SyscallTable<()> {
+    fn default() -> Self {
+        Self::new(())
+    }
+}
+
+} // mod implementation
+
+#[cfg(unix)]
+pub use implementation::*;
+
+// Minimal stubs for non-Unix platforms so that callers can reference these types.
+#[cfg(not(unix))]
+pub enum SyscallAction<F> {
+    /// Block system call.
+    Block,
+    /// Forward system call to underlying provider.
+    Forward(F),
+}
+
+#[cfg(not(unix))]
+pub struct SyscallTable<T> {
+    /// State that is passed to each system call action function.
+    pub state: T,
+}
+
+#[cfg(not(unix))]
+impl<T> SyscallTable<T> {
+    pub fn new(state: T) -> Self {
+        Self { state }
+    }
+}
+
+#[cfg(not(unix))]
 impl Default for SyscallTable<()> {
     fn default() -> Self {
         Self::new(())

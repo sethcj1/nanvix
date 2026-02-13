@@ -13,12 +13,13 @@ use crate::{
 use ::std::{
     io::{
         self,
-        Error,
         ErrorKind,
         Result,
     },
     net::SocketAddr,
 };
+#[cfg(unix)]
+use ::std::io::Error;
 use ::syslog::{
     error,
     trace,
@@ -26,6 +27,9 @@ use ::syslog::{
 use ::tokio::net::{
     TcpListener,
     TcpStream,
+};
+#[cfg(unix)]
+use ::tokio::net::{
     UnixListener,
     UnixStream,
 };
@@ -103,6 +107,7 @@ impl UnboundSocket {
                 Ok(SocketStream::Tcp(stream))
             },
             // Connect to a unix domain socket.
+            #[cfg(unix)]
             SocketType::Unix => {
                 let stream: UnixStream = match UnixStream::connect(addr).await {
                     Ok(stream) => stream,
@@ -147,7 +152,17 @@ impl UnboundSocket {
                 };
                 // Bind socket.
                 match TcpListener::bind(addr).await {
-                    Ok(listener) => Ok(SocketListener::Tcp { listener, addr }),
+                    Ok(listener) => {
+                        // Store actual bound address (may differ from requested when
+                        // using port 0 for auto-assignment).
+                        let actual_addr: SocketAddr = listener.local_addr().map_err(|e| {
+                            io::Error::new(e.kind(), format!("local_addr(): {e} (addr={addr})"))
+                        })?;
+                        Ok(SocketListener::Tcp {
+                            listener,
+                            addr: actual_addr,
+                        })
+                    },
                     Err(error) => {
                         let reason: String = format!("bind(): {error} (addr={addr})");
                         error!("bind(): {reason}");
@@ -156,6 +171,7 @@ impl UnboundSocket {
                 }
             },
             // Bind a unix domain socket.
+            #[cfg(unix)]
             SocketType::Unix => match UnixListener::bind(addr) {
                 Ok(listener) => Ok(SocketListener::Unix {
                     listener,

@@ -25,13 +25,14 @@ use ::control_plane_api::{
 };
 use ::std::{
     mem,
-    os::unix::process::ExitStatusExt,
     process::{
         ExitCode,
         ExitStatus,
     },
     str::FromStr,
 };
+#[cfg(unix)]
+use ::std::os::unix::process::ExitStatusExt;
 use ::sys::ipc::Message;
 use ::syscomm::{
     SocketListener,
@@ -442,5 +443,13 @@ impl UserVm {
 ///
 fn exit_status_from_exit_code(raw_code: u8) -> ExitStatus {
     let code: i32 = i32::from(raw_code) & 0xff;
-    ExitStatus::from_raw(code << 8)
+    #[cfg(unix)]
+    {
+        ExitStatus::from_raw(code << 8)
+    }
+    #[cfg(not(unix))]
+    {
+        use ::std::os::windows::process::ExitStatusExt;
+        ExitStatus::from_raw(code as u32)
+    }
 }

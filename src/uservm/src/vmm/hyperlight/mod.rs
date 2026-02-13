@@ -68,10 +68,16 @@ use ::tokio::{
 //==================================================================================================
 
 /// Signal used to interrupt the vCPU thread.
+#[cfg(unix)]
 pub const INTERRUPT_SIGNAL: c_int = libc::SIGUSR1;
+#[cfg(not(unix))]
+pub const INTERRUPT_SIGNAL: c_int = 0;
 
 /// Signal used to kill the vCPU thread.
+#[cfg(unix)]
 pub const KILL_SIGNAL: c_int = libc::SIGKILL;
+#[cfg(not(unix))]
+pub const KILL_SIGNAL: c_int = 0;
 
 /// Grace period before sending SIGKILL to the vCPU thread during shutdown.
 /// This allows the kernel's `abort_with_code()` to complete before the thread is killed.
@@ -390,8 +396,11 @@ impl Vmm {
 
     pub fn spawn(mut self) -> tokio::task::JoinHandle<Result<u16>> {
         task::spawn_blocking(move || {
-            let pthread_id: libc::pthread_t = unsafe { libc::pthread_self() };
-            Handle::current().block_on(self.send_tid(pthread_id))?;
+            #[cfg(unix)]
+            let thread_id: u64 = unsafe { libc::pthread_self() } as u64;
+            #[cfg(not(unix))]
+            let thread_id: u64 = 0;
+            Handle::current().block_on(self.send_tid(thread_id))?;
             self.run()
         })
     }
@@ -486,7 +495,7 @@ impl Vmm {
     ///
     /// Upon success, returns empty. Otherwise, returns an error.
     ///
-    async fn send_tid(&self, tid: libc::pthread_t) -> Result<()> {
+    async fn send_tid(&self, tid: u64) -> Result<()> {
         Ok(self
             .inner
             .lock()

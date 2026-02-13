@@ -32,9 +32,10 @@ use ::nanvix::{
 };
 use ::nanvixd::{
     args::Args,
-    config::DEFAULT_TMP_DIRECTORY,
     tempdir::TemporaryDirectory,
 };
+#[cfg(unix)]
+use ::nanvixd::config::DEFAULT_TMP_DIRECTORY;
 use ::std::{
     path::PathBuf,
     process::ExitCode,
@@ -150,7 +151,11 @@ pub async fn main() -> Result<ExitCode> {
         ensure_all_binaries_available(&args, machine, deployment).await?;
 
     // Create temporary directory that will be automatically cleaned up on drop.
+    #[cfg(unix)]
     let tmp_directory: TemporaryDirectory = create_tmp_dir(DEFAULT_TMP_DIRECTORY).await?;
+    #[cfg(not(unix))]
+    let tmp_directory: TemporaryDirectory =
+        create_tmp_dir(&::nanvixd::config::default_tmp_directory()).await?;
 
     let config: SandboxCacheConfig<()> = SandboxCacheConfig::new(
         args.control_plane_socket_type(),
@@ -387,8 +392,13 @@ async fn create_tmp_dir(tmp_directory: &str) -> Result<TemporaryDirectory> {
 
     // Encode timestamp in base64url using RFC 4648 compliant filename-safe characters.
     let tmp_dirname: String = encode_base64_filename(timestamp_micros);
+    // Use '-' separator on Windows since ':' is not valid in Windows filenames.
+    #[cfg(unix)]
+    let separator: &str = ":";
+    #[cfg(not(unix))]
+    let separator: &str = "-";
     let tmp_directory_path: PathBuf =
-        PathBuf::from(tmp_directory).join(format!("{NAMED_RESOURCE_PREFIX}:{}", tmp_dirname));
+        PathBuf::from(tmp_directory).join(format!("{NAMED_RESOURCE_PREFIX}{separator}{}", tmp_dirname));
 
     // Check if temporary directory already exists (extremely unlikely with timestamp-based naming).
     if tmp_directory_path.exists() {
