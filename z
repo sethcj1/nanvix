@@ -683,15 +683,6 @@ main() {
             # Setup the Nanvix development environment.
             print_info "Setting up Nanvix development environment..."
 
-            # Run ubuntu setup script if it exists.
-            if [[ -f "${UBUNTU_SETUP_SCRIPT}" ]]; then
-                print_info "Installing development dependencies..."
-                if ! sudo "${UBUNTU_SETUP_SCRIPT}"; then
-                    print_error "Failed to install development dependencies."
-                    exit 1
-                fi
-            fi
-
             # If Docker is requested, download the Docker image.
             if ${BUILD_WITH_DOCKER}; then
                 print_info "Docker setup requested, downloading Docker image..."
@@ -716,6 +707,15 @@ main() {
 
                 print_success "Docker image '${image_name}' downloaded successfully."
             else
+                # Run ubuntu setup script if it exists (only needed for local builds).
+                if [[ -f "${UBUNTU_SETUP_SCRIPT}" ]]; then
+                    print_info "Installing development dependencies..."
+                    if ! sudo "${UBUNTU_SETUP_SCRIPT}"; then
+                        print_error "Failed to install development dependencies."
+                        exit 1
+                    fi
+                fi
+
                 print_info "Toolchain directory: ${TOOLCHAIN_DIR}"
 
                 # Ensure the toolchain directory exists; create it if it does not.
