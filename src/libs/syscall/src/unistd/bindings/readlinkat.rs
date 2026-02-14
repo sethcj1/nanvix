@@ -60,69 +60,12 @@ pub unsafe extern "C" fn readlinkat(
     _buf: *mut c_char,
     _bufsize: c_size_t,
 ) -> c_ssize_t {
-<<<<<<< HEAD
-    // Attempt to convert `buf`.
-    let buf: &mut [u8] = {
-        // Check if `bufsize` is invalid.
-        let bufsize: usize = if (bufsize == 0) || (bufsize as usize > PATH_MAX) {
-            ::syslog::error!(
-                "readlinkat(): invalid buffer size (dirfd={dirfd:?}, path={path:?}, buf={buf:?}, \
-                 bufsize={bufsize:?})"
-            );
-            *__errno_location() = ErrorCode::InvalidArgument.get();
-            return -1;
-        } else {
-            bufsize as usize
-        };
-
-        // Check if `buf` is invalid.
-        if buf.is_null() {
-            ::syslog::error!(
-                "readlinkat(): invalid buffer (dirfd={dirfd:?}, path={path:?}, buf={buf:?}, \
-                 bufsize={bufsize:?})"
-            );
-            *__errno_location() = ErrorCode::InvalidArgument.get();
-            return -1;
-        }
-
-        // Attempt to convert `path`.
-        slice::from_raw_parts_mut(buf as *mut u8, bufsize)
-    };
-
-    // Attempt to convert `path`.
-    let path: &str = match ffi::CStr::from_ptr(path).to_str() {
-        Ok(pathname) => pathname,
-        Err(_error) => {
-            ::syslog::error!(
-                "readlinkat(): invalid path (dirfd={dirfd:?}, path={path:?}, buf={buf:?}, \
-                 bufsize={bufsize:?})"
-            );
-            *__errno_location() = ErrorCode::InvalidArgument.get();
-            return -1;
-        },
-    };
-
-    // Read symbolic link and parse the result.
-    match unistd::readlinkat(dirfd, path, buf) {
-        Ok(bytes_read) => bytes_read,
-        Err(error) => {
-            ::syslog::error!(
-                "readlinkat(): {error:?}, (dirfd={dirfd:?}, path={path:?}, buf={buf:?}, \
-                 bufsize={bufsize:?})"
-            );
-            *__errno_location() = error.code.get();
-            -1
-        },
-    }
-=======
     ::syslog::trace!(
         "readlinkat(): dirfd={dirfd:?}, path={path:?} - FAT does not support symlinks"
     );
 
     // FAT filesystem does not support symbolic links.
     // Return EINVAL immediately without going through IPC.
-    ::syslog::debug!("readlinkat(): returning EINVAL (FAT has no symlink support)");
     *__errno_location() = ErrorCode::InvalidArgument.get();
     -1
->>>>>>> 457494e4 (This mostly works)
 }

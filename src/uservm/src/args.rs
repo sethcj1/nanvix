@@ -544,15 +544,9 @@ impl Args {
     ///
     pub fn usage() {
         eprintln!(
-<<<<<<< HEAD
-            "Usage: {} {} <id> {} <kernel> [{} <size>] [{} <file>] [{} <file>] [{} <file>] [{} \
-             <system-vm-addr> {} <control-plane-addr> {} <gateway-addr>] [{} [{} <dir>]] [{} \
-             <args>] [{} <file>]",
-=======
             "Usage: {} {} <id> {} <kernel> [{} <size>] [{} <file>] [{} <file>] [{} \
              <host:guest>]... [{} <fat_path:mount_point>]... [{} <file>] [{} <system-vm-addr> {} \
              <control-plane-addr> {} <gateway-addr>] [{} [{} <dir>]] [{} <args>]",
->>>>>>> 04112584 (Add mounts and fat file support)
             Self::PROGRAM_NAME,
             Self::OPT_USER_VM_ID,
             Self::OPT_KERNEL,

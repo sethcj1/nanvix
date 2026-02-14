@@ -314,7 +314,6 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
         }
     }
 
-<<<<<<< HEAD
     let mut hal: Hal =
         match hal::init(&mut memory_regions, &mut mmio_regions, &mut ioaddresses, &madt, mem_lower)
         {
@@ -323,15 +322,7 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
                 panic!("failed to initialize hardware abstraction layer: {:?}", err);
             },
         };
-=======
-    let mut hal: Hal = match hal::init(&mut memory_regions, &mut mmio_regions, &madt, mem_lower) {
-        Ok(hal) => hal,
-        Err(err) => {
-            panic!("failed to initialize hardware abstraction layer: {:?}", err);
-        },
-    };
     info!("[KTIMING] hal::init done (ticks={}, delta={})", pm::ticks(), pm::ticks() - t_start);
->>>>>>> 5ac49eb7 (added some more logging)
 
     // Initialize the memory manager.
     let (root, mut mm): (Vmem, VirtMemoryManager) =
