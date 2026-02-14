@@ -128,10 +128,13 @@ impl Vmm {
 
         let ramfs_filename: Option<String> = args.ramfs_filename.clone();
 
-        // Required values for heap and stack sizes to be used by the kernel.
-        let heap_size: usize = config::kernel::KPOOL_SIZE;
-        let stack_size: usize = ::config::hyperlight::STACK_SIZE;
-        let memory_size: usize = args.memory_size;
+        // The heap must span past KPOOL_BASE + KPOOL_SIZE (0xC00000) so that
+        // the guard page, stack, and init_data regions in the hyperlight layout
+        // don't land within the kernel's fixed kpool range (0x800000-0xC00000).
+        // With 4MB alignment the heap starts at 0x400000, so 8MB puts its end
+        // at 0xC00000, aligning the guard page with the kernel's kpool_guard.
+        let heap_size: usize = 8 * 1024 * 1024;
+        let stack_size: usize = 4 * 1024;
 
         let guest_env: GuestEnvironment = if let Some(initrd_filename) = &args.initrd_filename {
             match std::fs::read(initrd_filename) {
@@ -167,7 +170,10 @@ impl Vmm {
                         + ::config::hyperlight::INPUT_DATA_BUFFER_SIZE
                         + ::config::hyperlight::OUTPUT_DATA_BUFFER_SIZE;
 
-<<<<<<< HEAD
+                    // Calculate FAT filesystem size from fat_images.
+                    let fat_images: &Vec<(String, String)> = &args.fat_images;
+                    let fat_size: usize = calculate_fat_images_size(fat_images)?;
+
                     // Compute heap padding: the gap between the end of structures and the kernel
                     // heap.  KPOOL_BASE is where the kernel heap starts and must be page-table
                     // aligned.
@@ -220,25 +226,12 @@ impl Vmm {
                             value.checked_add(::config::hyperlight::INITRD_SIZE_BYTES)
                         })
                         .and_then(|value| value.checked_add(initrd_args_bytes.len()))
+                        .and_then(|value| value.checked_add(fat_size))
                         .ok_or_else(|| {
                             let reason: &str = "required memory calculation overflow";
                             error!("new(): {reason}");
                             anyhow::anyhow!(reason)
                         })?;
-=======
-                    // Calculate FAT filesystem size from fat_images.
-                    let fat_images: &Vec<(String, String)> = &args.fat_images;
-                    let fat_size: usize = calculate_fat_images_size(fat_images)?;
-
-                    let required_memory: usize = kernel_size
-                        + initrd_size
-                        + (heap_size + stack_size)
-                        + reserved_pages
-                        + ::config::hyperlight::INITRD_SIZE_BYTES
-                        + initrd_args_bytes.len()
-                        + fat_size;
->>>>>>> 7b08bc64 (Python is running full inside the uservm)
-
                     // Check if required memory exceeds memory size.
                     if memory_size <= required_memory {
                         let reason: &str = "not enough memory";
