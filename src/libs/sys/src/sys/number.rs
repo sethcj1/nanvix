@@ -119,7 +119,7 @@ impl KcallNumber {
     const NR_SLEEP_SYSCALL: u32 = 29;
     const NR_SET_TDA_SYSCALL: u32 = 30;
     const NR_GET_TDA_SYSCALL: u32 = 31;
-    const NR_GET_FS_MANIFEST_SYSCALL: u32 = 32;
+    const NR_GET_FS_MANIFEST_SYSCALL: u32 = 33;
     const NR_INVALID_SYSCALL: u32 = u32::MAX;
 }
 
