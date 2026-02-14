@@ -257,11 +257,4 @@ pub mod pc {
 
 // Hyperlight build-time constants are generated from hyperlight_config.toml.
 #[cfg(feature = "hyperlight")]
-pub mod hyperlight {
-    /// Magic value that identifies the virtual machine monitor.
-    pub const DEFAULT_BOOT_MAGIC: u32 = 0x0c00ffee;
-    /// Number of bytes used to store initrd's size.
-    pub const INITRD_SIZE_BYTES: usize = 8;
-    /// Default VMM shutdown command
-    pub const DEFAULT_VMM_SHUTDOWN_CMD: u8 = 0x20;
-}
+include!(concat!(env!("OUT_DIR"), "/hyperlight_config.rs"));
