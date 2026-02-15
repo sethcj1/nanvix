@@ -44,8 +44,6 @@ pub struct Args {
     ramfs_filename: Option<String>,
     /// Arguments to be passed to the initrd.
     initrd_args: Option<String>,
-    /// Optional ramfs image filename to expose to the guest.
-    ramfs_filename: Option<String>,
     /// Host-to-guest filesystem mounts: (host_path, guest_path) pairs.
     mounts: Vec<(String, String)>,
     /// Pre-built FAT images to mount: (host_fat_path, mount_point) pairs.
@@ -110,8 +108,6 @@ impl Args {
     /// Command-line option for specifying arguments to be passed to the initrd.
     pub const OPT_INITRD_ARGS: &'static str = "-initrd_args";
     /// Command-line option for the ramfs file.
-    pub const OPT_RAMFS: &'static str = "-ramfs";
-    /// Log to file.
     pub const OPT_LOGFILE: &'static str = "-log-to-file";
     /// Log directory
     pub const OPT_LOGDIR: &'static str = "-log-dir";
@@ -141,7 +137,6 @@ impl Args {
         let mut initrd_filename: Option<String> = None;
         let mut ramfs_filename: Option<String> = None;
         let mut initrd_args: Option<String> = None;
-        let mut ramfs_filename: Option<String> = None;
         let mut mounts: Vec<(String, String)> = Vec::new();
         let mut fat_images: Vec<(String, String)> = Vec::new();
         let mut memory_size: usize = ::config::kernel::MEMORY_SIZE;
@@ -298,11 +293,6 @@ impl Args {
                 // Set initrd arguments.
                 Self::OPT_INITRD_ARGS if i + 1 < args.len() => {
                     initrd_args = Some(args[i + 1].clone());
-                    i += 1;
-                },
-                // Set ramfs file.
-                Self::OPT_RAMFS if i + 1 < args.len() => {
-                    ramfs_filename = Some(args[i + 1].clone());
                     i += 1;
                 },
                 // Set kernel file.
@@ -521,7 +511,6 @@ impl Args {
             initrd_filename,
             ramfs_filename,
             initrd_args,
-            ramfs_filename,
             mounts,
             fat_images,
             memory_size,
@@ -620,19 +609,6 @@ impl Args {
         self.initrd_args.take()
     }
 
-    ///
-    /// # Description
-    ///
-    /// Returns the ramfs filename that was passed as a command-line argument to the program.
-    ///
-    /// # Returns
-    ///
-    /// The ramfs filename that was passed as a command-line argument to the program. If no ramfs
-    /// filename was passed, this method returns `None`.
-    ///
-    pub fn ramfs_filename(&mut self) -> Option<String> {
-        self.ramfs_filename.take()
-    }
 
     ///
     /// # Description
