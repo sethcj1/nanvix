@@ -40,7 +40,7 @@ use ::nanvix_sandbox_cache::{
     SandboxCacheConfig,
 };
 use ::std::{
-    io::Read,
+    io::{ErrorKind, Read},
     sync::Arc,
 };
 #[cfg(unix)]
@@ -146,7 +146,7 @@ impl<T: Sync + Send + Clone + Default + 'static> Terminal<T> {
         app_name: Option<&str>,
         guest_binary_path: &str,
         guest_binary_args: &str,
-    ) -> Result<()> {
+    ) -> Result<i32> {
         let sandbox_cache: Arc<Mutex<SandboxCache<T>>> =
             SandboxCache::new(self.config.clone()).await?;
 
