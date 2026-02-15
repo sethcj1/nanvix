@@ -54,8 +54,6 @@ pub struct Args {
     ramfs_filename: Option<String>,
     /// Optional hardware locality configuration for CPU affinity and topology.
     hwloc: Option<HwLoc>,
-    /// Optional ramfs image to attach to the guest filesystem.
-    ramfs_filename: Option<String>,
     /// Host-to-guest filesystem mounts: (host_path, guest_path) pairs.
     mounts: Vec<(String, String)>,
     /// Pre-built FAT images to mount: (host_fat_path, mount_point) pairs.
@@ -109,8 +107,6 @@ impl Args {
     pub const OPT_FAT: &'static str = "-fat";
     /// Command-line option that sets the network namespace pool size.
     pub const OPT_NETNS_POOL_SIZE: &'static str = "-netns-pool-size";
-    /// Command-line option that sets the RAM filesystem image filename.
-    pub const OPT_RAMFS_FILENAME: &'static str = "-ramfs";
     /// Default netns pool size for prefill mode.
     pub const DEFAULT_NETNS_POOL_SIZE: usize = 128;
     /// Command-line flag that enables L2 deployment mode.
@@ -155,7 +151,6 @@ impl Args {
         ));
         let mut ramfs_filename: Option<String> = None;
         let mut hwloc: Option<HwLoc> = None;
-        let mut ramfs_filename: Option<String> = None;
         let mut mounts: Vec<(String, String)> = Vec::new();
         let mut fat_images: Vec<(String, String)> = Vec::new();
         let mut netns_pool_size: usize = Self::DEFAULT_NETNS_POOL_SIZE;
@@ -329,10 +324,6 @@ impl Args {
                     i += 1;
                     netns_pool_size = args[i].parse()?;
                 },
-                Self::OPT_RAMFS_FILENAME => {
-                    i += 1;
-                    ramfs_filename = Some(args[i].clone());
-                },
                 arg => {
                     return Err(anyhow::anyhow!("invalid argument: {arg}"));
                 },
@@ -410,7 +401,6 @@ impl Args {
             console_file,
             ramfs_filename,
             hwloc,
-            ramfs_filename,
             mounts,
             fat_images,
             netns_pool_size,
@@ -446,7 +436,6 @@ Usage (Interactive mode):
 
 Options:
   {console_file} <file>                     Redirect console output to a file.
-  {ramfs_filename} <file>                   Attach a RAM filesystem image to spawned user VMs.
   {bin_dir} <bin_dir>                       Directory containing Nanvix binaries.
   {toolchain_bin_dir} <toolchain_bin_dir>   Directory containing toolchain binaries \
              (cloud-hypervisor, etc.).
@@ -474,7 +463,6 @@ Options:
             http_addr = Self::OPT_HTTP_SOCKADDR,
             separator = Self::OPT_SEPARATOR,
             console_file = Self::OPT_CONSOLE_FILE,
-            ramfs_filename = Self::OPT_RAMFS_FILENAME,
             bin_dir = Self::OPT_BIN_DIRECTORY,
             toolchain_bin_dir = Self::OPT_TOOLCHAIN_BIN_DIRECTORY,
             hwloc = Self::OPT_HWLOC,
@@ -581,19 +569,6 @@ Options:
     ///
     pub fn hwloc(&self) -> Option<HwLoc> {
         self.hwloc.clone()
-    }
-
-    ///
-    /// # Description
-    ///
-    /// Returns the optional ramfs image path to attach to the guest filesystem.
-    ///
-    /// # Returns
-    ///
-    /// The ramfs image path when provided.
-    ///
-    pub fn ramfs_filename(&self) -> Option<&str> {
-        self.ramfs_filename.as_deref()
     }
 
     ///
