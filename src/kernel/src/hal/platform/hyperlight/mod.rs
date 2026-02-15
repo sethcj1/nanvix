@@ -355,14 +355,17 @@ pub fn parse_bootinfo(magic: u32, info: usize) -> Result<BootInfo, Error> {
     // Create a memory region for the guest filesystem.
     // NOTE: Uses UserShared because user-space needs to access the filesystem data.
     // Uses RDWR permission because FAT mounts within this region need write access.
-    let guest_fs_region: MemoryRegion<VirtualAddress> = MemoryRegion::new(
-        "guest filesystem",
-        VirtualAddress::from_raw_value(guest_fs_region_base as usize),
-        guest_fs_region_size as usize,
-        MemoryRegionType::UserShared,
-        AccessPermission::RDWR,
-    )?;
-    memory_regions.push_back(guest_fs_region);
+    // Skip if no filesystem is present (size 0 when HyperlightFS was not wired).
+    if guest_fs_region_size > 0 {
+        let guest_fs_region: MemoryRegion<VirtualAddress> = MemoryRegion::new(
+            "guest filesystem",
+            VirtualAddress::from_raw_value(guest_fs_region_base as usize),
+            guest_fs_region_size as usize,
+            MemoryRegionType::UserShared,
+            AccessPermission::RDWR,
+        )?;
+        memory_regions.push_back(guest_fs_region);
+    }
 
     // Get manifest region.
     let (guest_fs_manifest_base, guest_fs_manifest_size): (u64, u64) = unsafe {
@@ -384,14 +387,17 @@ pub fn parse_bootinfo(magic: u32, info: usize) -> Result<BootInfo, Error> {
 
     // Create a memory region for the guest filesystem manifest.
     // NOTE: Uses UserShared because user-space needs to read the manifest to parse the filesystem.
-    let guest_fs_manifest: MemoryRegion<VirtualAddress> = MemoryRegion::new(
-        "guest filesystem manifest",
-        VirtualAddress::from_raw_value(guest_fs_manifest_base as usize),
-        guest_fs_manifest_size as usize,
-        MemoryRegionType::UserShared,
-        AccessPermission::RDONLY,
-    )?;
-    memory_regions.push_back(guest_fs_manifest);
+    // Skip if no filesystem is present (size 0 when HyperlightFS was not wired).
+    if guest_fs_manifest_size > 0 {
+        let guest_fs_manifest: MemoryRegion<VirtualAddress> = MemoryRegion::new(
+            "guest filesystem manifest",
+            VirtualAddress::from_raw_value(guest_fs_manifest_base as usize),
+            guest_fs_manifest_size as usize,
+            MemoryRegionType::UserShared,
+            AccessPermission::RDONLY,
+        )?;
+        memory_regions.push_back(guest_fs_manifest);
+    }
 
     let mut kernel_modules: LinkedList<KernelModule> = LinkedList::new();
 
