@@ -367,7 +367,7 @@ pub fn gateway_sockaddr_builder(
     {
         let sandbox_id_num: u32 = sandbox_id.into();
         // Constrain to valid ephemeral port range (49152-65535).
-        let port: u32 = 49152 + (sandbox_id_num % 16384);
+        let port: u32 = 30000 + (sandbox_id_num % 16384);
         let _ = tmp_str;
         let _ = tenant_id;
         return Ok(format!("127.0.0.1:{}", port));

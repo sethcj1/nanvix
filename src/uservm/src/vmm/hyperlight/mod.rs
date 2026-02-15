@@ -674,6 +674,14 @@ fn build_filesystem(
         debug!("build_filesystem(): filesystem built successfully");
         Ok(fs_image)
     } else {
+        // On Windows, no empty FAT creation is available. If there is no
+        // content to mount, return an empty filesystem image.
+        #[cfg(not(unix))]
+        if mounts.is_empty() && ramfs_filename.is_none() {
+            debug!("build_filesystem(): no content to mount, creating empty FS image");
+            return HyperlightFSBuilder::new().build().map_err(|e| anyhow::anyhow!("{}", e));
+        }
+
         // No pre-built FATs — create an empty root FAT and copy files into it.
         let mut content_size: usize = 0;
         for (host_path, _) in mounts {
