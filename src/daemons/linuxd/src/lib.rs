@@ -14,9 +14,10 @@ pub mod syscalls;
 //==================================================================================================
 
 #[cfg(unix)]
-mod unix_impl {
-
 extern crate alloc;
+
+#[cfg(unix)]
+mod unix_impl {
 
 use crate::{
     config::{
