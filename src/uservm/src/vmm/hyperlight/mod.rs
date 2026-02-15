@@ -330,13 +330,13 @@ impl Vmm {
         let t_fs = std::time::Instant::now();
         let fs_image: HyperlightFSImage =
             build_filesystem(fat_images, mounts, ramfs_filename.as_ref())?;
-        eprintln!("[TIMING] setup_fat_filesystem: {:?}", t_fs.elapsed());
+        hl_timing("[TIMING] setup_fat_filesystem", t_fs.elapsed());
 
         // Creates Hyperlight sandbox.
         let t_sandbox = std::time::Instant::now();
         let mut sandbox: UninitializedSandbox =
             UninitializedSandbox::new(guest_env, Some(config))?.with_hyperlight_fs(fs_image);
-        eprintln!("[TIMING] UninitializedSandbox::new: {:?}", t_sandbox.elapsed());
+        hl_timing("[TIMING] UninitializedSandbox::new", t_sandbox.elapsed());
         let manager: SandboxMemoryManager<ExclusiveSharedMemory> = sandbox.mgr.clone();
         let vmem: Arc<Mutex<VirtualMemory>> = Arc::new(Mutex::new(VirtualMemory {
             manager: manager.clone(),
@@ -432,10 +432,12 @@ impl Vmm {
         // Run the sandbox.
         let t_evolve = std::time::Instant::now();
         let result: Result<MultiUseSandbox, HyperlightError> = uninit.evolve();
-        eprintln!("[TIMING] sandbox.evolve(): {:?}", t_evolve.elapsed());
-        eprintln!("[TIMING] vmbus_writes: {}, vmbus_reads: {}", 
-            self.vmbus_write_count.load(Ordering::Relaxed),
-            self.vmbus_read_count.load(Ordering::Relaxed));
+        hl_timing("[TIMING] sandbox.evolve()", t_evolve.elapsed());
+        if hl_timing_enabled() {
+            eprintln!("[TIMING] vmbus_writes: {}, vmbus_reads: {}",
+                self.vmbus_write_count.load(Ordering::Relaxed),
+                self.vmbus_read_count.load(Ordering::Relaxed));
+        }
 
         // Communicate shutdown to orchestrator.
         if let Err(error) = self
@@ -572,6 +574,26 @@ impl Vmm {
 //==================================================================================================
 // Standalone Functions
 //==================================================================================================
+
+/// Returns true when the `HYPERLIGHT_TIMING` environment variable is set
+/// (to any non-empty value). The result is cached so the variable is only
+/// read once per process.
+fn hl_timing_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("HYPERLIGHT_TIMING")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
+    })
+}
+
+/// Prints a timing line to stderr when `HYPERLIGHT_TIMING` is set.
+fn hl_timing(label: &str, elapsed: std::time::Duration) {
+    if hl_timing_enabled() {
+        eprintln!("{label}: {elapsed:?}");
+    }
+}
 
 ///
 /// # Description
