@@ -562,7 +562,6 @@ impl Args {
             Self::OPT_LOGFILE,
             Self::OPT_LOGDIR,
             Self::OPT_INITRD_ARGS,
-            Self::OPT_RAMFS,
         );
     }
 

@@ -42,6 +42,7 @@ use ::hyperlight_host::{
 };
 use ::std::{
     io::Write,
+    time::Duration,
     os::raw::c_int,
     path::Path,
     sync::{
@@ -135,6 +136,7 @@ impl Vmm {
         // at 0xC00000, aligning the guard page with the kernel's kpool_guard.
         let heap_size: usize = 8 * 1024 * 1024;
         let stack_size: usize = 4 * 1024;
+        let memory_size: usize = args.memory_size;
 
         let guest_env: GuestEnvironment = if let Some(initrd_filename) = &args.initrd_filename {
             match std::fs::read(initrd_filename) {
