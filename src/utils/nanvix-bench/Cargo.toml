@@ -14,6 +14,7 @@ homepage.workspace = true
 anyhow = { workspace = true }
 indicatif = { workspace = true }
 libc = { workspace = true }
+log = { workspace = true }
 nanvixd = { workspace = true }
 nanvix = { workspace = true, features = ["internal-api"] }
 profiler = { workspace = true, optional = true }
