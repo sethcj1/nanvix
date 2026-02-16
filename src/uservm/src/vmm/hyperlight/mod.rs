@@ -141,8 +141,36 @@ impl Vmm {
         let guest_env: GuestEnvironment = if let Some(initrd_filename) = &args.initrd_filename {
             match std::fs::read(initrd_filename) {
                 Ok(bytes) => {
-                    let initrd_size: usize = bytes.len();
-                    debug!("initrd: {} bytes", initrd_size);
+                    let raw_elf_size: usize = bytes.len();
+                    debug!("initrd: {} bytes (raw ELF)", raw_elf_size);
+
+                    // Pre-load ELF into a flat memory image for direct page mapping.
+                    let (flat_image, entry_point, vaddr_base, image_size) =
+                        crate::elf::load_flat(&bytes).map_err(|e| {
+                            let reason: String = format!("failed to create flat ELF image: {}", e);
+                            error!("new(): {}", reason);
+                            anyhow::anyhow!(reason)
+                        })?;
+
+                    // Build NXPL metadata page (4096 bytes, page-aligned prefix).
+                    let mut nxpl_page: Vec<u8> = vec![0u8; PAGE_SIZE];
+                    nxpl_page[0..4].copy_from_slice(b"NXPL");
+                    nxpl_page[4..8].copy_from_slice(&entry_point.to_le_bytes());
+                    nxpl_page[8..12].copy_from_slice(&vaddr_base.to_le_bytes());
+                    nxpl_page[12..16].copy_from_slice(&image_size.to_le_bytes());
+
+                    // The initrd payload is: [NXPL page][flat image]
+                    let initrd_size: usize = PAGE_SIZE + flat_image.len();
+
+                    debug!(
+                        "initrd NXPL: flat_image={} bytes, entry={:#010x}, vaddr_base={:#010x}, \
+                         image_size={:#x}, total_initrd_size={}",
+                        flat_image.len(),
+                        entry_point,
+                        vaddr_base,
+                        image_size,
+                        initrd_size
+                    );
 
                     // Read kernel file to compute memory footprint.
                     let kernel_bytes: Vec<u8> =
@@ -249,28 +277,32 @@ impl Vmm {
                     let padding_size: usize =
                         (memory_size - required_memory + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
 
-                    // Create a new vector with size header + original data + padding
+                    // Create initrd blob: [8-byte size header][NXPL page][flat image][args]
                     let mut padded_bytes: Vec<u8> = Vec::with_capacity(
                         ::config::hyperlight::INITRD_SIZE_BYTES
                             + initrd_size
                             + initrd_args_bytes.len(),
                     );
 
-                    // Write the actual size as first INITRD_SIZE_BYTES-bytes (little-endian)
+                    // Write the payload size as first INITRD_SIZE_BYTES-bytes (little-endian)
                     padded_bytes.extend_from_slice(&(initrd_size as u64).to_le_bytes());
 
-                    // Add the actual initrd data
-                    padded_bytes.extend_from_slice(&bytes);
+                    // Add the NXPL metadata page (page-aligned prefix).
+                    padded_bytes.extend_from_slice(&nxpl_page);
+
+                    // Add the flat memory image.
+                    padded_bytes.extend_from_slice(&flat_image);
 
                     // Append length-prefixed initrd arguments so the guest can consume them.
                     padded_bytes.extend_from_slice(&initrd_args_bytes);
 
                     debug!(
-                        "initrd blob: {} bytes total ({} byte header + {} bytes data + 1 byte \
-                         args length + {} bytes args payload), extra memory: {} bytes",
+                        "initrd blob: {} bytes total ({} byte header + {} byte NXPL page + {} \
+                         bytes flat image + {} bytes args), extra memory: {} bytes",
                         padded_bytes.len(),
                         ::config::hyperlight::INITRD_SIZE_BYTES,
-                        initrd_size,
+                        PAGE_SIZE,
+                        flat_image.len(),
                         initrd_args_bytes.len(),
                         padding_size
                     );

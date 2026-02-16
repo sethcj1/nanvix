@@ -316,5 +316,6 @@ pub fn elf32_load(
     elf: &Elf32Fhdr,
 ) -> Result<(VirtualAddress, PageAligned<VirtualAddress>), Error> {
     do_elf32_load(mm, vmem, elf, true)?;
-    do_elf32_load(mm, vmem, elf, false)
+    let result = do_elf32_load(mm, vmem, elf, false);
+    result
 }

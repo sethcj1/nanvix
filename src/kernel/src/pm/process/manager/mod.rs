@@ -21,6 +21,7 @@ use crate::{
         mem::{
             AccessPermission,
             Address,
+            FrameAddress,
             PageAligned,
             VirtualAddress,
         },
@@ -71,6 +72,7 @@ use ::alloc::{
     rc::Rc,
 };
 use ::arch::mem::PAGE_SIZE;
+use ::arch::mem::PAGE_ALIGNMENT;
 use ::config::memory_layout::USER_STACK_TOP_RAW;
 use ::core::cell::{
     Ref,
@@ -608,6 +610,173 @@ impl ProcessManagerInner {
         //==============================================================
         // NOTE: if we fail beyond this point we need to page mappings.
         //==============================================================
+
+        let thread: ReadyThread =
+            self.tm
+                .create_thread(Some(kernel_stack), Some(user_stack), args.user_tda, context);
+
+        // Create process.
+        let pid: ProcessIdentifier = self.next_pid;
+        self.next_pid = ProcessIdentifier::from(i32::from(pid) + 1);
+        let process: RunnableProcess = RunnableProcess::new(pid, thread, vmem);
+
+        // Add process to the queue of ready processes.
+        self.ready.push_back(process);
+
+        Ok(pid)
+    }
+
+    ///
+    /// # Description
+    ///
+    /// Creates a new process from a pre-loaded flat memory image (NXPL format).
+    ///
+    /// Unlike `create_process()`, this skips ELF loading entirely. Instead, it maps
+    /// pre-loaded physical pages from the initrd region directly into the user's
+    /// page tables. This avoids per-page frame allocation, data copying, and O(n)
+    /// frame lookups.
+    ///
+    /// # Parameters
+    ///
+    /// - `mm`: Memory manager to use.
+    /// - `entry`: Entry point virtual address.
+    /// - `vaddr_base`: Base virtual address of the flat image.
+    /// - `image_size`: Size of the flat image in bytes.
+    /// - `image_phys_base`: Physical address where the flat image starts.
+    /// - `args`: Command line arguments.
+    /// - `env`: Environment variables.
+    ///
+    fn create_process_preloaded(
+        &mut self,
+        mm: &mut VirtMemoryManager,
+        entry: VirtualAddress,
+        vaddr_base: usize,
+        image_size: usize,
+        image_phys_base: usize,
+        args: &str,
+        env: &str,
+    ) -> Result<ProcessIdentifier, Error> {
+        unsafe extern "C" {
+            pub fn __leave_kernel_to_user_mode();
+        }
+
+        trace!(
+            "entry={:?}, vaddr_base={:#x}, image_size={:#x}, image_phys_base={:#x}, args={:?}, env={:?}",
+            entry, vaddr_base, image_size, image_phys_base, args, env
+        );
+
+        // Strip leading and trailing spaces from arguments.
+        let args: &str = args.trim();
+
+        // Convert args to C-style string.
+        let args: CString = match CString::new(args) {
+            Ok(cmdline) => cmdline,
+            Err(error) => {
+                let reason: &str = "failed to convert command line string";
+                error!("{} (error={:?})", reason, error);
+                return Err(Error::new(ErrorCode::InvalidArgument, reason));
+            },
+        };
+        let args: &[u8] = args.as_bytes_with_nul();
+
+        // Strip leading and trailing spaces from environment variables.
+        let env: &str = env.trim();
+
+        // Convert env to C-style string.
+        let env: CString = match CString::new(env) {
+            Ok(cmdline) => cmdline,
+            Err(error) => {
+                let reason: &str = "failed to convert environment string";
+                error!("{reason} (error={error:?})");
+                return Err(Error::new(ErrorCode::InvalidArgument, reason));
+            },
+        };
+        let env: &[u8] = env.as_bytes_with_nul();
+
+        // Create a new memory address space for the process.
+        let mut vmem: Vmem = mm.new_vmem(self.get_running().state().vmem())?;
+
+        // Map pre-loaded pages directly into the user's page tables.
+        let num_pages: usize = (image_size + PAGE_SIZE - 1) / PAGE_SIZE;
+        for i in 0..num_pages {
+            let vaddr: PageAligned<VirtualAddress> =
+                PageAligned::from_raw_value(vaddr_base + i * PAGE_SIZE)?;
+            let phys_addr: FrameAddress =
+                FrameAddress::from_raw_value(image_phys_base + i * PAGE_SIZE)?;
+            mm.map_preloaded_upage(&mut vmem, vaddr, phys_addr, AccessPermission::RDWR)?;
+        }
+
+        // Compute args_vaddr: first page-aligned address after the image.
+        let args_vaddr: PageAligned<VirtualAddress> = PageAligned::from_raw_value(
+            ::sys::mm::align_up(vaddr_base + image_size, PAGE_ALIGNMENT).ok_or_else(|| {
+                let reason: &str = "args_vaddr overflow";
+                error!("{reason}");
+                Error::new(ErrorCode::BadAddress, reason)
+            })?,
+        )?;
+
+        // Allocate a user-space page, write command line arguments to it.
+        if args.len() > PAGE_SIZE - ::core::mem::size_of::<*const u8>() {
+            let reason: &str = "command line is too long";
+            error!("{reason} (cmdline.len={:?})", args.len());
+            return Err(Error::new(ErrorCode::InvalidArgument, reason));
+        }
+        mm.alloc_upage(&mut vmem, args_vaddr, AccessPermission::RDWR, true)?;
+        vmem.copy_to_user_unaligned(
+            args_vaddr.into_inner(),
+            VirtualAddress::new(args.as_ptr() as usize),
+            args.len(),
+        )?;
+        debug!("arguments written to user space (args_vaddr={:?}, args={:?})", args_vaddr, args);
+
+        // Allocate another page for the environment variables.
+        if env.len() > PAGE_SIZE - ::core::mem::size_of::<*const u8>() {
+            let reason: &str = "environment variables are too long";
+            error!("{reason} (env.len={:?})", env.len());
+            return Err(Error::new(ErrorCode::InvalidArgument, reason));
+        }
+        let envp_vaddr: PageAligned<VirtualAddress> = PageAligned::<VirtualAddress>::from_address(
+            VirtualAddress::new(args_vaddr.into_raw_value() + PAGE_SIZE),
+        )?;
+        mm.alloc_upage(&mut vmem, envp_vaddr, AccessPermission::RDWR, true)?;
+
+        // Populate the environment variable page.
+        vmem.copy_to_user_unaligned(
+            envp_vaddr.into_inner(),
+            VirtualAddress::new(env.as_ptr() as usize),
+            env.len(),
+        )?;
+        debug!(
+            "environment variables written to user space (envp_vaddr={:?}, env={:?})",
+            envp_vaddr, env
+        );
+
+        // Create a kernel context.
+        let user_stack: UserStack =
+            UserStack::new(PageAligned::from_raw_value(USER_STACK_TOP_RAW)?);
+        let user_fn: VirtualAddress = entry;
+        let argp: usize = args_vaddr.into_raw_value();
+        let envp: usize = envp_vaddr.into_raw_value();
+
+        let args: ThreadCreateArgs = ThreadCreateArgs {
+            user_fn,
+            user_fn_arg0: argp,
+            user_fn_arg1: envp,
+            user_stack_base: user_stack.base().into_inner(),
+            user_stack_size: user_stack.size(),
+            user_tda: None,
+        };
+
+        let (kernel_stack, context): (KernelStack, ContextInformation) =
+            Self::forge_user_context(mm, &mut vmem, &args, self.interrupt_capable)?;
+
+        // Alloc user stack and map it.
+        mm.alloc_upages(
+            &mut vmem,
+            user_stack.base(),
+            user_stack.size() / PAGE_SIZE,
+            AccessPermission::RDWR,
+        )?;
 
         let thread: ReadyThread =
             self.tm
@@ -1657,6 +1826,21 @@ impl ProcessManager {
         env: &str,
     ) -> Result<ProcessIdentifier, Error> {
         self.try_borrow_mut()?.create_process(mm, elf, args, env)
+    }
+
+    /// Creates a new process from a pre-loaded flat memory image (NXPL format).
+    pub fn create_process_preloaded(
+        &mut self,
+        mm: &mut VirtMemoryManager,
+        entry: VirtualAddress,
+        vaddr_base: usize,
+        image_size: usize,
+        image_phys_base: usize,
+        args: &str,
+        env: &str,
+    ) -> Result<ProcessIdentifier, Error> {
+        self.try_borrow_mut()?
+            .create_process_preloaded(mm, entry, vaddr_base, image_size, image_phys_base, args, env)
     }
 
     ///

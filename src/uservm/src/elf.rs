@@ -342,6 +342,144 @@ pub fn memory_footprint(source: &[u8]) -> Result<MemoryFootprint> {
 ///
 /// # Description
 ///
+/// Creates a flat memory image from an ELF file by loading all PT_LOAD segments
+/// at their virtual address offsets (relative to the lowest vaddr).
+///
+/// The returned buffer is zeroed before loading, so BSS sections are handled
+/// automatically.
+///
+/// # Parameters
+///
+/// - `source`: ELF file bytes in memory.
+///
+/// # Returns
+///
+/// Upon successful completion, returns a tuple of:
+/// - `Vec<u8>`: The flat memory image.
+/// - `u32`: The ELF entry point.
+/// - `u32`: The base virtual address (lowest PT_LOAD vaddr).
+/// - `u32`: The size of the flat image.
+///
+pub fn load_flat(source: &[u8]) -> Result<(Vec<u8>, u32, u32, u32)> {
+    trace!("load_flat(): source_len={}", source.len());
+
+    let source_len: usize = source.len();
+    let fh_size: usize = mem::size_of::<Elf32Fhdr>();
+
+    // Check if buffer is too small to contain ELF header.
+    if source_len < fh_size {
+        let reason: &str = "buffer too small for ELF header";
+        error!("load_flat(): {reason} (len={source_len})");
+        return Err(anyhow::anyhow!(reason));
+    }
+
+    // Safety: the buffer size check above guarantees that `source` contains at least
+    // `size_of::<Elf32Fhdr>()` bytes, so the read is within bounds.
+    let ehdr: Elf32Fhdr = unsafe { ptr::read_unaligned(source.as_ptr().cast::<Elf32Fhdr>()) };
+
+    // Check if ELF magic number is valid.
+    if !ehdr.is_valid() {
+        let reason: &str = "header is null or invalid magic";
+        return Err(anyhow::anyhow!(reason));
+    }
+
+    // Check ELF class.
+    if ehdr.e_ident[4] != ELFCLASS32 {
+        let reason: &str = "invalid elf class";
+        error!("load_flat(): {reason} (e_ident={:?})", ehdr.e_ident);
+        return Err(anyhow::anyhow!(reason));
+    }
+
+    // Get memory footprint first.
+    let footprint: MemoryFootprint = memory_footprint(source)?;
+    let vaddr_base: usize = footprint.start();
+    let image_size: usize = footprint.size();
+
+    // Allocate zeroed flat image buffer (BSS is handled by the zeroing).
+    let mut flat_image: Vec<u8> = vec![0u8; image_size];
+
+    let phoff: usize = ehdr.e_phoff as usize;
+    let phentsize: usize = ehdr.e_phentsize as usize;
+    let phnum: usize = ehdr.e_phnum as usize;
+
+    // Load PT_LOAD segments into the flat image.
+    for i in 0..phnum {
+        let entry_offset: usize = phoff + (i * phentsize);
+        let entry_end: usize = entry_offset + phentsize;
+
+        if entry_end > source_len {
+            let reason: &str = "program header entry exceeds buffer";
+            error!("load_flat(): {reason}");
+            return Err(anyhow::anyhow!(reason));
+        }
+
+        // Safety: bounds checked above.
+        let phdr_ptr: *const Elf32Phdr =
+            unsafe { source.as_ptr().add(entry_offset) }.cast::<Elf32Phdr>();
+        let phdr: Elf32Phdr = unsafe { ptr::read_unaligned(phdr_ptr) };
+
+        if phdr.p_type == PT_LOAD {
+            let vaddr: usize = phdr.p_vaddr as usize;
+            let offset: usize = phdr.p_offset as usize;
+            let filesz: usize = phdr.p_filesz as usize;
+            let memsz: usize = phdr.p_memsz as usize;
+
+            // Validate segment.
+            if filesz > memsz {
+                let reason: &str = "segment file size exceeds memory size";
+                error!("load_flat(): {reason} (filesz={filesz:#x}, memsz={memsz:#x})");
+                return Err(anyhow::anyhow!(reason));
+            }
+
+            // Check source bounds.
+            let src_end: usize = offset.checked_add(filesz).ok_or_else(|| {
+                anyhow::anyhow!("segment source offset overflow")
+            })?;
+            if src_end > source_len {
+                let reason: &str = "segment data exceeds source buffer";
+                error!("load_flat(): {reason} (offset={offset:#x}, filesz={filesz:#x})");
+                return Err(anyhow::anyhow!(reason));
+            }
+
+            // Check destination bounds.
+            let dst_offset: usize = vaddr - vaddr_base;
+            let dst_end: usize = dst_offset.checked_add(filesz).ok_or_else(|| {
+                anyhow::anyhow!("segment destination offset overflow")
+            })?;
+            if dst_end > image_size {
+                let reason: &str = "segment exceeds flat image";
+                error!("load_flat(): {reason} (dst_offset={dst_offset:#x}, filesz={filesz:#x})");
+                return Err(anyhow::anyhow!(reason));
+            }
+
+            // Copy file-backed data (BSS region is already zeroed).
+            flat_image[dst_offset..dst_offset + filesz]
+                .copy_from_slice(&source[offset..offset + filesz]);
+
+            debug!(
+                "load_flat(): loaded segment: vaddr={vaddr:#010x} offset={offset:#010x} \
+                 filesz={filesz:#x} memsz={memsz:#x} -> dst_offset={dst_offset:#x}"
+            );
+        }
+    }
+
+    let entry: u32 = ehdr.e_entry;
+    let vaddr_base_u32: u32 = u32::try_from(vaddr_base)
+        .map_err(|_| anyhow::anyhow!("vaddr_base exceeds u32"))?;
+    let image_size_u32: u32 = u32::try_from(image_size)
+        .map_err(|_| anyhow::anyhow!("image_size exceeds u32"))?;
+
+    debug!(
+        "load_flat(): entry={entry:#010x}, vaddr_base={vaddr_base_u32:#010x}, \
+         image_size={image_size_u32:#x}"
+    );
+
+    Ok((flat_image, entry, vaddr_base_u32, image_size_u32))
+}
+
+///
+/// # Description
+///
 /// Loads an ELF file into memory.
 ///
 /// # Parameters

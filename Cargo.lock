@@ -1070,7 +1070,6 @@ dependencies = [
 [[package]]
 name = "hyperlight-common"
 version = "0.12.0"
-source = "git+https://github.com/nanvix/hyperlight?branch=nanvix%2Fv0.12.0-fatfs#108453ce43863d520457de5facaab6679c5b0057"
 dependencies = [
  "anyhow",
  "flatbuffers",
@@ -1083,7 +1082,6 @@ dependencies = [
 [[package]]
 name = "hyperlight-guest"
 version = "0.12.0"
-source = "git+https://github.com/nanvix/hyperlight?branch=nanvix%2Fv0.12.0-fatfs#108453ce43863d520457de5facaab6679c5b0057"
 dependencies = [
  "anyhow",
  "embedded-io",
@@ -1097,7 +1095,6 @@ dependencies = [
 [[package]]
 name = "hyperlight-host"
 version = "0.12.0"
-source = "git+https://github.com/nanvix/hyperlight?branch=nanvix%2Fv0.12.0-fatfs#108453ce43863d520457de5facaab6679c5b0057"
 dependencies = [
  "anyhow",
  "bitflags 2.10.0",

@@ -222,13 +222,73 @@ fn spawn_servers(
     let mut count: usize = 0;
     // Spawn all servers.
     for kmod in kmods.iter() {
-        let elf: &Elf32Fhdr = Elf32Fhdr::from_address(kmod.start().into_raw_value());
-        let pid: ProcessIdentifier = {
-            // Split command line into arguments an environment variables using ";" as the delimiter.
-            let cmdline: Vec<&str> = kmod.cmdline().split(';').collect();
-            let args: &&str = cmdline.first().unwrap_or(&"");
-            let env: &&str = cmdline.get(1).unwrap_or(&"");
+        // Split command line into arguments and environment variables using ";" as the delimiter.
+        let cmdline: Vec<&str> = kmod.cmdline().split(';').collect();
+        let args: &&str = cmdline.first().unwrap_or(&"");
+        let env: &&str = cmdline.get(1).unwrap_or(&"");
 
+        // Check if the kernel module is an NXPL pre-loaded image or a standard ELF.
+        let magic: [u8; 4] = unsafe {
+            let ptr: *const u8 = kmod.start().into_raw_value() as *const u8;
+            [*ptr, *ptr.add(1), *ptr.add(2), *ptr.add(3)]
+        };
+
+        let pid: ProcessIdentifier = if &magic == b"NXPL" {
+            // Parse NXPL metadata page.
+            let header_ptr: *const u8 = kmod.start().into_raw_value() as *const u8;
+            let entry_point: u32 = unsafe {
+                u32::from_le_bytes([
+                    *header_ptr.add(4),
+                    *header_ptr.add(5),
+                    *header_ptr.add(6),
+                    *header_ptr.add(7),
+                ])
+            };
+            let vaddr_base: u32 = unsafe {
+                u32::from_le_bytes([
+                    *header_ptr.add(8),
+                    *header_ptr.add(9),
+                    *header_ptr.add(10),
+                    *header_ptr.add(11),
+                ])
+            };
+            let image_size: u32 = unsafe {
+                u32::from_le_bytes([
+                    *header_ptr.add(12),
+                    *header_ptr.add(13),
+                    *header_ptr.add(14),
+                    *header_ptr.add(15),
+                ])
+            };
+            // Flat image starts after the 4096-byte NXPL metadata page.
+            let image_phys_base: usize = kmod.start().into_raw_value() + 4096;
+
+            info!(
+                "NXPL image: entry={:#x}, vaddr_base={:#x}, image_size={:#x}, image_phys_base={:#x}",
+                entry_point, vaddr_base, image_size, image_phys_base
+            );
+
+            match pm.create_process_preloaded(
+                mm,
+                VirtualAddress::from_raw_value(entry_point as usize),
+                vaddr_base as usize,
+                image_size as usize,
+                image_phys_base,
+                args,
+                env,
+            ) {
+                Ok(pid) => {
+                    count += 1;
+                    pid
+                },
+                Err(err) => {
+                    warn!("failed to create server process (NXPL): {:?}", err);
+                    continue;
+                },
+            }
+        } else {
+            // Standard ELF flow.
+            let elf: &Elf32Fhdr = Elf32Fhdr::from_address(kmod.start().into_raw_value());
             match pm.create_process(mm, elf, args, env) {
                 Ok(pid) => {
                     count += 1;
@@ -256,7 +316,6 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
     if let Err(e) = unsafe { kheap::init() } {
         panic!("failed to initialize kernel heap: {:?}", e);
     }
-    info!("[KTIMING] kheap::init done (ticks={}, delta={})", pm::ticks(), pm::ticks() - t_start);
 
     #[cfg(test)]
     test();
@@ -322,7 +381,6 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
                 panic!("failed to initialize hardware abstraction layer: {:?}", err);
             },
         };
-    info!("[KTIMING] hal::init done (ticks={}, delta={})", pm::ticks(), pm::ticks() - t_start);
 
     // Initialize the memory manager.
     let (root, mut mm): (Vmem, VirtMemoryManager) =
@@ -332,7 +390,6 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
                 panic!("failed to initialize memory manager: {:?}", err);
             },
         };
-    info!("[KTIMING] mm::init done (ticks={}, delta={})", pm::ticks(), pm::ticks() - t_start);
 
     let mut pm: ProcessManager = match pm::init(&mut hal, root) {
         Ok(pm) => pm,
@@ -340,7 +397,6 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
             panic!("failed to initialize process manager: {:?}", err);
         },
     };
-    info!("[KTIMING] pm::init done (ticks={}, delta={})", pm::ticks(), pm::ticks() - t_start);
 
     // Start application cores.
     #[cfg(feature = "smp")]
@@ -423,7 +479,6 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
     info!("number of cores online: {}", cores_online);
 
     let status: ExitStatus = if spawn_servers(&mut mm, &mut pm, &kernel_modules) > 0 {
-        info!("[KTIMING] spawn_servers done (ticks={}, delta={})", pm::ticks(), pm::ticks() - t_start);
         // Initialize kernel call dispatcher.
         kcall::init();
 
@@ -433,13 +488,10 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
                 panic!("failed to mask timer interrupt: {:?}", e);
             }
         }
-        info!("[KTIMING] entering kcall::handler (ticks={}, delta={})", pm::ticks(), pm::ticks() - t_start);
-
         kcall::handler(&mut hal, &mut mm, &mut pm)
     } else {
         ExitStatus::ok()
     };
-    info!("[KTIMING] kcall::handler returned (ticks={}, delta={})", pm::ticks(), pm::ticks() - t_start);
 
     #[cfg(feature = "smp")]
     startup::wait().expect("failed to synchronize application cores");

@@ -11,6 +11,7 @@ use crate::{
         mem::{
             AccessPermission,
             Address,
+            FrameAddress,
             PageAligned,
             PageTableAddress,
             VirtualAddress,
@@ -233,6 +234,39 @@ impl VirtMemoryManager {
             // Safety: `vaddr` points to a valid memory location.
             vmem.memset(vaddr, 0)?;
         }
+
+        Ok(())
+    }
+
+    /// Maps a pre-loaded physical page to the target virtual address space.
+    ///
+    /// Unlike `alloc_upage()`, this does not allocate a physical frame. Instead, it maps
+    /// the given physical address directly into the user's page tables. This is used for
+    /// pages that were pre-loaded by the host (e.g., NXPL flat ELF image in the initrd).
+    pub fn map_preloaded_upage(
+        &mut self,
+        vmem: &mut Vmem,
+        vaddr: PageAligned<VirtualAddress>,
+        phys_addr: FrameAddress,
+        access: AccessPermission,
+    ) -> Result<(), Error> {
+        let physman: Rc<RefCell<PhysMemoryManager>> = self.physman.clone();
+        let page_table_allocator = move || {
+            let kframe: KernelFrame = match physman.try_borrow_mut() {
+                Ok(mut physman) => physman.alloc_kernel_frame(true)?,
+                Err(_) => {
+                    let reason: &str = "failed to borrow physical memory manager";
+                    error!("{reason}");
+                    return Err(Error::new(ErrorCode::ResourceBusy, reason));
+                },
+            };
+            let kpage: KernelPage = KernelPage::new(kframe);
+            let pgtable_storage: PageTableStorage = PageTableStorage::KernelPage(kpage);
+            let page_table: PageTable<PageTableStorage> = PageTable::new(pgtable_storage);
+            Ok(page_table)
+        };
+
+        vmem.map_phys(phys_addr, vaddr, access, &page_table_allocator)?;
 
         Ok(())
     }
