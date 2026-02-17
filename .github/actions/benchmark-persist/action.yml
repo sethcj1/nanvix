@@ -1,0 +1,92 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+name: "Benchmark Persist"
+description: "Persist benchmark results to the target directory in the source tree"
+
+inputs:
+  benchmarks:
+    description: "Comma-separated list of benchmark names"
+    required: true
+  machine-types:
+    description: "Comma-separated list of machine types"
+    required: true
+    default: "microvm"
+  archs:
+    description: "Comma-separated list of architectures"
+    required: true
+    default: "X64"
+  target-dir:
+    description: "Directory where history CSVs are stored"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+  - name: "Persist results to ${{ inputs.target-dir }}"
+    shell: bash
+    env:
+      BENCHMARKS: ${{ inputs.benchmarks }}
+      MACHINE_TYPES: ${{ inputs.machine-types }}
+      ARCHS: ${{ inputs.archs }}
+      TARGET_DIR: ${{ inputs.target-dir }}
+    run: |
+      set -e
+      mkdir -p "${TARGET_DIR}"
+
+      python3 ./scripts/benchmark.py \
+        persist \
+        --benchmarks "${BENCHMARKS}" \
+        --machine-types "${MACHINE_TYPES}" \
+        --archs "${ARCHS}" \
+        --source-dir "$(pwd)" \
+        --target-dir "${TARGET_DIR}"
+
+  - name: "Commit updated benchmark results"
+    shell: bash
+    env:
+      TARGET_DIR: ${{ inputs.target-dir }}
+    run: |
+      # NOTE: This check uses GITHUB_REF_NAME which equals the branch name
+      # on push events. On pull_request events it would be the PR branch,
+      # so this action must only be called from push-triggered jobs.
+      if [[ "$GITHUB_REF_NAME" != "dev" ]]; then
+        echo "Skipping benchmark persist commit: not on dev branch."
+        exit 0
+      fi
+
+      set -e
+      git config user.name "github-actions[bot]"
+      git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      # Ensure the remote URL uses SSH so that the deploy key configured
+      # at checkout time is used for authentication (the deploy key is a
+      # bypass actor for branch protection rules on dev).
+      git remote set-url origin "git@github.com:${GITHUB_REPOSITORY}.git"
+
+      git add "${TARGET_DIR}"
+
+      echo "Pulling latest changes..."
+      git pull --rebase --autostash || { echo "ERROR: git pull --rebase failed."; exit 1; }
+      if git diff --cached --quiet; then
+        echo "No benchmark result changes to commit."
+      else
+        git commit --no-verify -m "data: update benchmark baseline results (${GITHUB_SHA}) [skip ci]"
+        echo "Pushing benchmark results..."
+        max_attempts=3
+        attempt=1
+        while [ $attempt -le $max_attempts ]; do
+          if git push --no-verify; then
+            echo "Push succeeded on attempt ${attempt}."
+            break
+          fi
+          echo "Push failed on attempt ${attempt}/${max_attempts}. Retrying..."
+          sleep $((attempt * 5))
+          git pull --rebase --autostash || { echo "ERROR: git pull --rebase failed."; exit 1; }
+          attempt=$((attempt + 1))
+        done
+        if [ $attempt -gt $max_attempts ]; then
+          echo "ERROR: git push failed after ${max_attempts} attempts."
+          exit 1
+        fi
+      fi

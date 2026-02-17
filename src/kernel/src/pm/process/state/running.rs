@@ -185,6 +185,13 @@ impl RunningProcess {
         status: ExitStatus,
     ) -> Result<(RunnableProcess, *mut ContextInformation), (ZombieProcess, *mut ContextInformation)>
     {
+        // Save the exit status before terminating any threads. This ensures that the intended
+        // exit code from the first exit() call is preserved, even if subsequent thread cleanup
+        // triggers additional exit() calls with different status values (e.g., ESRCH from
+        // detached thread teardown). The set_pending_exit_status() method is a no-op when a
+        // pending status is already set, so only the first caller's status is retained.
+        self.state.set_pending_exit_status(status);
+
         let (zombie_thread, ctx) = self.running.exit(status);
         let mut zombie_threads: NonEmptyVecDeque<ZombieThread> = match self.zombie.take() {
             Some(mut zombie_threads) => {
@@ -223,7 +230,11 @@ impl RunningProcess {
 
             Ok((interrupted_process.resume(), ctx))
         } else {
-            Err((ZombieProcess::new(self.state, zombie_threads, status), ctx))
+            // Use pending exit status (from the first exit() call). The unwrap_or fallback
+            // should never be reached because set_pending_exit_status is called above, but is
+            // kept as a defensive measure.
+            let final_status: ExitStatus = self.state.take_pending_exit_status().unwrap_or(status);
+            Err((ZombieProcess::new(self.state, zombie_threads, final_status), ctx))
         }
     }
 
@@ -294,7 +305,10 @@ impl RunningProcess {
                 ctx,
             )))
         } else {
-            Err(Err((join_cond, ZombieProcess::new(self.state, zombie_threads, status), ctx)))
+            // Use pending exit status if set (from a prior exit() call), otherwise use current
+            // thread's status.
+            let final_status: ExitStatus = self.state.take_pending_exit_status().unwrap_or(status);
+            Err(Err((join_cond, ZombieProcess::new(self.state, zombie_threads, final_status), ctx)))
         }
     }
 

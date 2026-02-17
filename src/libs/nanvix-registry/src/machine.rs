@@ -95,7 +95,7 @@ impl TryFrom<&str> for Machine {
             Self::HYPERLIGHT_STR => Ok(Machine::Hyperlight),
             Self::MICROVM_STR => Ok(Machine::Microvm),
             _ => {
-                let reason: String = format!("Unknown machine type: {}", value);
+                let reason: String = format!("Unknown machine type: {value}");
                 error!("{reason}");
                 anyhow::bail!(reason)
             },
@@ -108,6 +108,7 @@ impl TryFrom<&str> for Machine {
 //==================================================================================================
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

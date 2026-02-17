@@ -33,6 +33,7 @@ mod environment;
 mod executor;
 mod log_layout;
 mod nanvixd;
+mod port;
 mod uservm;
 mod warning;
 
@@ -154,6 +155,7 @@ async fn run() -> Result<()> {
             runner_config.toolchain_path.as_str(),
             Path::new(runner_config.working_directory.as_str()),
         )
+        .await
     {
         let reason: String = format!(
             "failed to prepare L2 artifacts (working_directory={}, toolchain={}, error={error})",
@@ -169,10 +171,27 @@ async fn run() -> Result<()> {
         Path::new(runner_config.tmp_directory.as_str()),
         runner_config.tcp_cleanup_max_wait_seconds,
         runner_config.tcp_cleanup_poll_interval_seconds,
-    );
+    )
+    .await;
     warning::fail_if_triggered("prepare_runner_environment")?;
 
+    // Detect machine type at compile time based on enabled Cargo features.
+    #[cfg(feature = "hyperlight")]
+    let machine: &str = "hyperlight";
+    #[cfg(feature = "microvm")]
+    let machine: &str = "microvm";
+
     for test_config in tests {
+        // Skip tests that are not applicable to the current machine.
+        if !test_config.should_run_on(machine) {
+            debug!(
+                "main(): skipping test not applicable to machine (executor={}, program={:?}, \
+                 machine={}, runs_on={:?})",
+                test_config.executor, test_config.program, machine, test_config.runs_on
+            );
+            continue;
+        }
+
         let TestCaseConfig {
             executor,
             iterations,
@@ -181,34 +200,55 @@ async fn run() -> Result<()> {
             input,
             expected_output,
             expect_empty_output,
+            extra_nanvixd_args,
+            expected_exit_code,
+            runs_on: _,
         } = test_config;
 
+        // Parse extra_nanvixd_args string into a vector of arguments.
+        let extra_nanvixd_args: Vec<String> = match extra_nanvixd_args.as_ref() {
+            Some(args) => match ::shell_words::split(args) {
+                Ok(values) => values,
+                Err(parse_error) => {
+                    let reason: String = format!(
+                        "failed to parse extra_nanvixd_args (args='{}', error={parse_error})",
+                        args
+                    );
+                    error!("main(): {reason}");
+                    return Err(::anyhow::anyhow!(reason));
+                },
+            },
+            None => Vec::new(),
+        };
+
         debug!(
-            "main(): running test (executor={}, iterations={}, program={:?}, program_args={:?})",
-            executor, iterations, program, program_args,
+            "main(): running test (executor={}, iterations={}, program={:?}, program_args={:?}, \
+             expected_output={:?}, expect_empty_output={}, expected_exit_code={:?}, \
+             extra_nanvixd_args={:?})",
+            executor,
+            iterations,
+            program,
+            program_args,
+            expected_output,
+            expect_empty_output,
+            expected_exit_code,
+            extra_nanvixd_args
         );
 
         let executor_name: ExecutorName = ExecutorName::from_str(executor.as_str())?;
 
-        match (executor_name, program, program_args, input, expected_output, expect_empty_output) {
-            (ExecutorName::Empty, _, _, _, _, _) => {
+        match (executor_name, &program) {
+            (ExecutorName::Empty, _) => {
                 let log_layout: TestLogLayout = TestLogLayout::for_label(
                     log_root,
                     ExecutorName::Empty.to_str(),
                     executor.as_str(),
                 )?;
-                empty(&runner_config, iterations, &log_layout).await?;
+                empty(&runner_config, iterations, &log_layout, &extra_nanvixd_args).await?;
                 let context: String = format!("empty executor completed (label={})", executor);
                 warning::fail_if_triggered(context.as_str())?;
             },
-            (
-                ExecutorName::Http,
-                Some(program_path),
-                program_args,
-                input,
-                expected_output,
-                expect_empty_output,
-            ) => {
+            (ExecutorName::Http, Some(program_path)) => {
                 if !Path::new(program_path.as_str()).exists() {
                     warn_with_policy!(
                         "main(): skipping tests with http executor because program path is \
@@ -231,29 +271,31 @@ async fn run() -> Result<()> {
                     input.as_deref(),
                     expected_output.as_deref(),
                     expect_empty_output,
+                    expected_exit_code,
+                    machine == "hyperlight",
                 );
 
-                test_with_http_executor(&runner_config, iterations, workload, &log_layout).await?;
+                test_with_http_executor(
+                    &runner_config,
+                    iterations,
+                    workload,
+                    &log_layout,
+                    &extra_nanvixd_args,
+                )
+                .await?;
                 let context: String = format!(
                     "http executor completed (program={}, test={})",
                     program_path, executor
                 );
                 warning::fail_if_triggered(context.as_str())?;
             },
-            (ExecutorName::Http, None, _, _, _, _) => {
+            (ExecutorName::Http, None) => {
                 let reason: String =
                     "tests entries with http executor must define the 'program' field".to_string();
                 error!("main(): {reason}");
                 return Err(::anyhow::anyhow!(reason));
             },
-            (
-                ExecutorName::Terminal,
-                Some(program_path),
-                program_args,
-                input,
-                expected_output,
-                expect_empty_output,
-            ) => {
+            (ExecutorName::Terminal, Some(program_path)) => {
                 if !Path::new(program_path.as_str()).exists() {
                     warn_with_policy!(
                         "main(): skipping tests with terminal executor because program path is \
@@ -276,17 +318,25 @@ async fn run() -> Result<()> {
                     input.as_deref(),
                     expected_output.as_deref(),
                     expect_empty_output,
+                    expected_exit_code,
+                    machine == "hyperlight",
                 );
 
-                test_with_terminal_executor(&runner_config, iterations, workload, &log_layout)
-                    .await?;
+                test_with_terminal_executor(
+                    &runner_config,
+                    iterations,
+                    workload,
+                    &log_layout,
+                    &extra_nanvixd_args,
+                )
+                .await?;
                 let context: String = format!(
                     "terminal executor completed (program={}, test={})",
                     program_path, executor
                 );
                 warning::fail_if_triggered(context.as_str())?;
             },
-            (ExecutorName::Terminal, None, _, _, _, _) => {
+            (ExecutorName::Terminal, None) => {
                 let reason: String = "test entries with terminal executor must define the \
                                       'program' field"
                     .to_string();

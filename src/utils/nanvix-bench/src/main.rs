@@ -43,6 +43,7 @@ use ::nanvix::{
     http::{
         message,
         message::{
+            ErrorResponse,
             HTTP_HEADER_MESSAGE_TYPE,
             Kill,
             KillResponse,
@@ -198,6 +199,8 @@ impl Benchmark {
             NANVIXD_ADDRESS.to_string(),
             ::nanvixd::args::Args::OPT_TOOLCHAIN_BIN_DIRECTORY.to_string(),
             self.nanvixd_toolchain_bin_dir.clone(),
+            ::nanvixd::args::Args::OPT_TMP_DIRECTORY.to_string(),
+            self.nanvixd_tmp_dir.clone(),
         ];
         if let Some(hwloc_file) = &self.hwloc_file {
             nanvixd_args.push(::nanvixd::args::Args::OPT_HWLOC.to_string());
@@ -285,15 +288,37 @@ impl Benchmark {
         headers: HeaderMap,
         linuxd_deployment: &LinuxdDeployment,
     ) -> Result<(UserVmIdentifier, SocketStream)> {
-        let response: message::NewResponse = self
+        let http_response: ::reqwest::Response = self
             .nanvixd_client
             .post(format!("http://{}", NANVIXD_ADDRESS))
             .headers(headers)
             .json(&payload)
             .send()
-            .await?
-            .json()
             .await?;
+
+        // Check if the response is successful
+        let status: ::reqwest::StatusCode = http_response.status();
+        if !status.is_success() {
+            // Try to deserialize as ErrorResponse to get detailed error info
+            let error_msg: String = match http_response.json::<ErrorResponse>().await {
+                Ok(err_response) => {
+                    format!(
+                        "nanvixd returned error (status={}, code={:?}): {}",
+                        status, err_response.code, err_response.message
+                    )
+                },
+                Err(e) => {
+                    format!(
+                        "nanvixd returned error (status={}): failed to parse error response: {}",
+                        status, e
+                    )
+                },
+            };
+            error!("{}", error_msg);
+            anyhow::bail!(error_msg);
+        }
+
+        let response: message::NewResponse = http_response.json().await?;
 
         debug!("got: user vm ID={}, gw socket={}", response.user_vm_id, response.gateway_sockaddr);
 
@@ -344,28 +369,24 @@ impl Benchmark {
 
     /// Kill the different components in order.
     pub fn cleanup(&mut self) {
-        if self.nanvixd.is_some() {
+        if let Some(nanvixd) = self.nanvixd.as_mut() {
             debug!("Sending SIGINT to nanvixd");
-            let ret_code = unsafe {
-                libc::kill(self.nanvixd.as_mut().unwrap().id() as libc::pid_t, libc::SIGINT)
-            };
+            let ret_code: i32 = unsafe { libc::kill(nanvixd.id() as libc::pid_t, libc::SIGINT) };
 
             if ret_code < 0 {
                 error!("error sending SIGINT to nanvixd: {}", std::io::Error::last_os_error());
             }
 
-            if let Some(nanvixd) = self.nanvixd.as_mut() {
-                match nanvixd.wait() {
-                    Ok(exit_status) => {
-                        if !exit_status.success() {
-                            error!(
-                                "nanvixd returned with non-zero exit status: {:?}",
-                                exit_status.code()
-                            );
-                        }
-                    },
-                    Err(e) => error!("error waiting for nanvixd: {e:?}"),
-                }
+            match nanvixd.wait() {
+                Ok(exit_status) => {
+                    if !exit_status.success() {
+                        error!(
+                            "nanvixd returned with non-zero exit status: {:?}",
+                            exit_status.code()
+                        );
+                    }
+                },
+                Err(e) => error!("error waiting for nanvixd: {e:?}"),
             }
 
             self.nanvixd = None;
@@ -1219,6 +1240,7 @@ async fn main() -> Result<()> {
         nanvixd: None,
         nanvixd_client: reqwest::Client::new(),
         nanvixd_toolchain_bin_dir: args.toolchain_bin_dir(),
+        nanvixd_tmp_dir: args.tmp_dir(),
         user_vm_id: None,
     };
 

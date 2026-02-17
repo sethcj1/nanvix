@@ -8,7 +8,10 @@
 use crate::{
     DEFAULT_TENANT_ID,
     config::RunnerConfig,
-    executor::WorkloadSpec,
+    executor::{
+        DEFAULT_EXIT_CODE_SKIP_VALIDATION,
+        WorkloadSpec,
+    },
     log_layout::{
         GuestLogTracker,
         RunnerLogPaths,
@@ -18,6 +21,7 @@ use crate::{
         NanvixdHttp,
         NanvixdHttpArgs,
     },
+    port::resolve_http_port,
     uservm::{
         UserVm,
         UserVmArgs,
@@ -61,6 +65,7 @@ use ::tokio::time::timeout;
 /// - `iterations`: Number of times the start/run/stop cycle should execute.
 /// - `workload`: Metadata that describes the workload path, arguments, and expectations.
 /// - `log_layout`: Layout that controls how runner/program logs are timestamped and stored.
+/// - `extra_nanvixd_args`: Command-line arguments passed directly to nanvixd.
 ///
 /// # Return Value
 ///
@@ -73,6 +78,7 @@ pub(crate) async fn test_with_http_executor(
     iterations: usize,
     workload: WorkloadSpec<'_>,
     log_layout: &TestLogLayout,
+    extra_nanvixd_args: &[String],
 ) -> Result<()> {
     let l2_enabled: bool = runner_config.l2_enabled;
     let hwloc_file_path: Option<String> = runner_config.hwloc_file_path.clone();
@@ -99,14 +105,28 @@ pub(crate) async fn test_with_http_executor(
         stderr: stderr_file_path,
     } = log_layout.allocate_runner_logs(None);
 
+    // Resolve an available port, searching for alternatives if the configured port is in use.
+    // Run in a blocking task to avoid stalling the Tokio runtime with synchronous bind calls.
+    let ipv4_addr_clone: String = runner_config.ipv4_addr.clone();
+    let port_num: u16 = runner_config.port_num;
+    let resolved_port: u16 = ::tokio::task::spawn_blocking(move || {
+        resolve_http_port(ipv4_addr_clone.as_str(), port_num)
+    })
+    .await
+    .map_err(|e| {
+        let reason: String = format!("port resolution task failed (error={e})");
+        error!("test_with_http_executor(): {reason}");
+        ::anyhow::anyhow!(reason)
+    })??;
+
     let nanvixd_args: NanvixdHttpArgs = NanvixdHttpArgs::new(
         (stdout_file_path.as_path(), stderr_file_path.as_path()),
-        runner_config.ipv4_addr.as_str(),
-        runner_config.port_num,
+        (runner_config.ipv4_addr.as_str(), resolved_port),
         hwloc_file_path.clone(),
         l2_enabled,
         runner_config.netns_pool_size,
         log_layout.test_directory(),
+        extra_nanvixd_args,
     )?;
 
     // Run tests within a scoped block to ensure logs are captured before moving them.
@@ -156,6 +176,55 @@ pub(crate) async fn test_with_http_executor(
                 return Err(::anyhow::anyhow!(reason));
             }
             log_layout.persist_program_output(iteration, payload.as_slice())?;
+
+            // Explicitly terminate the User VM to get the exit code.
+            // FIXME (#1010): On hyperlight, SIGKILL terminates nanvixd before we can send the kill
+            // request, causing a connection error. When skip_exit_code_validation is true, we
+            // tolerate termination failures since we cannot reliably get the exit code anyway.
+            let exit_code: i32 = match user_vm.terminate().await {
+                Ok(code) => code,
+                Err(error) => {
+                    if workload.skip_exit_code_validation() {
+                        warn!(
+                            "test_with_http_executor(): termination failed but skipping \
+                             validation (program={}, iteration={}, error={})",
+                            program_path, iteration, error
+                        );
+                        DEFAULT_EXIT_CODE_SKIP_VALIDATION
+                    } else {
+                        return Err(error);
+                    }
+                },
+            };
+
+            // Validate exit code if expected_exit_code is specified and validation is not skipped.
+            // FIXME (#1010): Remove skip_exit_code_validation() once graceful hyperlight interrupt
+            // is implemented. Currently hyperlight uses SIGKILL which prevents clean exit.
+            if !workload.skip_exit_code_validation()
+                && let Some(expected) = workload.expected_exit_code()
+                && exit_code != expected
+            {
+                let reason: String = format!(
+                    "exit code mismatch (expected={}, actual={}, program={}, iteration={})",
+                    expected, exit_code, program_path, iteration
+                );
+                error!("test_with_http_executor(): {reason}");
+                return Err(::anyhow::anyhow!(reason));
+            }
+
+            // When termination succeeds on hyperlight, still validate the exit code.
+            if workload.skip_exit_code_validation()
+                && exit_code != DEFAULT_EXIT_CODE_SKIP_VALIDATION
+                && let Some(expected) = workload.expected_exit_code()
+                && exit_code != expected
+            {
+                let reason: String = format!(
+                    "exit code mismatch (expected={}, actual={}, program={}, iteration={})",
+                    expected, exit_code, program_path, iteration
+                );
+                error!("test_with_http_executor(): {reason}");
+                return Err(::anyhow::anyhow!(reason));
+            }
         }
     }
 

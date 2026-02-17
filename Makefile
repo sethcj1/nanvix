@@ -29,9 +29,6 @@ export TIMESTAMP_MSG ?= no
 # Target Host CPU
 export HOST_CPU ?=
 
-# Build optional software?
-export BUILD_OPT ?= yes
-
 # L2 VM deployment?
 export L2_VM ?= no
 
@@ -66,28 +63,6 @@ export MAKE_NO_PRINT ?= yes
 export MAKE_QUIET := $(MAKE) $(if $(filter yes,$(MAKE_NO_PRINT)),--no-print-directory)
 
 #===================================================================================================
-# Optional Software Repositories (URLs and pinned commits)
-#===================================================================================================
-
-OPENBLAS_REPOSITORY := https://github.com/nanvix/OpenBLAS
-OPENBLAS_COMMIT := 3230819ef84ab9340c61e0b1ae0917ec436000a4
-
-OPENSSL_REPOSITORY := https://github.com/nanvix/openssl
-OPENSSL_COMMIT := a94f3958e16321bab0b9b2b68b89ee7c59734c13
-
-PYTHON_REPOSITORY := https://github.com/nanvix/cpython
-PYTHON_COMMIT := faed6d55cb7e6332021bb9e5727f1337154aa801
-
-SQLITE_REPOSITORY := https://github.com/nanvix/sqlite
-SQLITE_COMMIT := 6a29fea94d2514ac56b1bcbddf18c62361362431
-
-ZLIB_REPOSITORY := https://github.com/nanvix/zlib
-ZLIB_COMMIT := 5166ca8c8b563b55fb3e8e2e0b157e36a3bbdcf6
-
-QUICKJS_REPOSITORY := https://github.com/nanvix/quickjs
-QUICKJS_COMMIT := efaa09fa2a28f6884185c27e74b3a731936058b5
-
-#===================================================================================================
 # Directories
 #===================================================================================================
 
@@ -105,7 +80,25 @@ export SYSROOT_DIR   ?= $(ROOT_DIR)/sysroot$(if $(filter yes,$(RELEASE)),-releas
 export SYSROOT_LINK  := $(ROOT_DIR)/sysroot
 export TARGETS_DIR   := $(BUILD_DIR)/targets
 export OBJECTS_DIR   := $(ROOT_DIR)/target
-export SCCACHE       ?= $(shell which sccache 2>/dev/null)
+
+# Targets that do not produce reusable compilation artifacts.
+# Disable sccache unconditionally for these targets to avoid intermittent
+# sccache server crashes inside Docker BuildKit containers (see #1395).
+# The `override` directive ensures this takes effect even when SCCACHE is
+# passed on the command line (e.g., from Dockerfile.build).
+NO_SCCACHE_GOALS := check format format-check lint lint-check spellcheck spellcheck-fix help clean distclean
+
+ifeq ($(MAKECMDGOALS),)
+# Default target ('all') produces artifacts — enable sccache.
+export SCCACHE ?= $(shell which sccache 2>/dev/null)
+else ifeq ($(filter-out $(NO_SCCACHE_GOALS),$(MAKECMDGOALS)),)
+# All command-line goals are check-only — disable sccache.
+override SCCACHE :=
+export SCCACHE
+else
+# At least one goal produces artifacts — enable sccache.
+export SCCACHE ?= $(shell which sccache 2>/dev/null)
+endif
 
 #===================================================================================================
 # Release Artifact Configuration
@@ -135,7 +128,6 @@ NANVIXD := $(BINARIES_DIR)/nanvixd.$(EXEC_FORMAT)
 USERVM := $(BINARIES_DIR)/uservm.$(EXEC_FORMAT)
 
 # Scripts
-RUN_NANVIXD_SCRIPT := $(SCRIPTS_DIR)/run-nanvixd.sh
 GRUB_CFG_SCRIPT := $(BUILD_DIR)/iso/boot/grub/grub.cfg
 
 #===================================================================================================
@@ -303,12 +295,6 @@ export SUDO_CMD := sudo
 export SETCAP_CMD := setcap
 
 #===================================================================================================
-# Configuration for Tests
-#===================================================================================================
-
-export NANVIXD_SOCKADDR := $(if $(filter yes,$(RELEASE)),127.0.0.1:8181,127.0.0.1:8282)
-
-#===================================================================================================
 # Top-Level Targets
 #===================================================================================================
 
@@ -319,7 +305,7 @@ ALL_GUEST_RUST_LIBS_TEST_LIST := arch bitmap config elf error type-safe proc raw
 ALL_GUEST_DAEMONS := memd procd
 ALL_GUEST_BENCHMARKS := echo-rust-nostd noop-rust-nostd
 ALL_GUEST_APPLICATIONS := hello-rust-nostd
-ALL_GUEST_TESTS := testd file-rust thread-rust stress-rust linux-app arch-rust
+ALL_GUEST_TESTS := testd file-rust thread-rust stress-rust test-kernel linux-app arch-rust
 ALL_GUEST_BINARIES := $(ALL_GUEST_DAEMONS) $(ALL_GUEST_BENCHMARKS) $(ALL_GUEST_APPLICATIONS)
 ALL_GUEST_BINARIES += $(ALL_GUEST_TESTS)
 
@@ -374,7 +360,7 @@ dump-sccache-stats:
 #===================================================================================================
 
 # Builds everything.
-all: all-nanvix all-opt
+all: all-nanvix
 	@$(MAKE_QUIET) update-sysroot-link
 	@$(MAKE_QUIET) dump-sccache-stats
 
@@ -389,17 +375,41 @@ all-nanvix: \
 	all-snapshot
 
 ifneq ($(strip $(filter $(MACHINE),microvm hyperlight)),)
-all-nanvix: all-host-binaries all-nanvixd all-uservm all-nanvix-bench all-nanvix-test
+all-nanvix: all-host-binaries all-nanvixd all-uservm all-nanvix-test
 endif
 
+ifneq ($(strip $(filter $(MACHINE),microvm)),)
+all-nanvix: all-nanvix-bench
+endif
+
+# Rust toolchain channel (parsed from rust-toolchain file).
+RUST_CHANNEL := $(shell grep 'channel' $(ROOT_DIR)/rust-toolchain | sed 's/.*"\(.*\)"/\1/')
+
+# Path to the nanvix-x86 custom toolchain directory.
+NANVIX_X86_TOOLCHAIN_BIN := $(HOME)/.rustup/toolchains/nanvix-x86/bin
+
+# Path to the fallback toolchain's cargo binary (from rust-toolchain channel).
+FALLBACK_CARGO := $(HOME)/.rustup/toolchains/$(RUST_CHANNEL)-x86_64-unknown-linux-gnu/bin/cargo
+
 # Performs local initialization.
-init: init-repo init-opt
+init: init-repo init-nanvix-x86-cargo
 
 init-repo:
 	$(MKDIR_CMD) $(BINARIES_DIR)
 	$(MKDIR_CMD) $(LIBRARIES_DIR)
 	$(MKDIR_CMD) $(LOGS_DIR)
-	git config --local core.hooksPath .githooks
+	@if [ -d .git ]; then git config --local core.hooksPath .githooks; fi
+
+# Workaround: ensure nanvix-x86 toolchain has a cargo binary.
+# Older toolchain builds did not include cargo in stage2/bin/, causing `cargo +nanvix-x86`
+# to fall back to the system default cargo which may be an incompatible version.
+# This copies cargo from the nightly toolchain specified in rust-toolchain as a fallback.
+init-nanvix-x86-cargo:
+	@if [ ! -f $(NANVIX_X86_TOOLCHAIN_BIN)/cargo ] && [ -f $(FALLBACK_CARGO) ]; then \
+		echo "[WARN] cargo not found in nanvix-x86 toolchain, copying from $(RUST_CHANNEL)..."; \
+		cp -f $(FALLBACK_CARGO) $(NANVIX_X86_TOOLCHAIN_BIN)/cargo; \
+		echo "[INFO] cargo copied to nanvix-x86 toolchain."; \
+	fi
 
 # Cleans build.
 clean: \
@@ -408,17 +418,24 @@ clean: \
 	clean-wasmd \
 	clean-kernel \
 	clean-wasm-binaries \
-	clean-opt \
 	clean-snapshot \
 	image-clean
 
 ifneq ($(strip $(filter $(MACHINE),microvm hyperlight)),)
-clean: clean-host-binaries clean-nanvixd clean-uservm clean-nanvix-bench clean-nanvix-test
+clean: clean-host-binaries clean-nanvixd clean-uservm clean-nanvix-test
+endif
+
+ifneq ($(strip $(filter $(MACHINE),microvm)),)
+clean: clean-nanvix-bench
 endif
 
 distclean: clean
 	$(FORCE_RM_CMD) Cargo.lock
-	$(FORCE_RM_CMD) $(OBJECTS_DIR)
+	if mountpoint -q "$(OBJECTS_DIR)" 2>/dev/null; then \
+		find "$(OBJECTS_DIR)" -mindepth 1 -delete || { echo "Error: failed to clean $(OBJECTS_DIR) with find" >&2; exit 1; }; \
+	else \
+		$(FORCE_RM_CMD) "$(OBJECTS_DIR)"; \
+	fi
 	$(FORCE_RM_CMD) $(LIBRARIES_DIR)
 	$(FORCE_RM_CMD) $(BINARIES_DIR)
 	$(FORCE_RM_CMD) $(PYTHON_VENV_DIRECTORY)
@@ -438,10 +455,10 @@ ifneq ($(SINGLE_PROCESS),yes)
 	@cp ${LINUXD} ${SYSROOT_DIR}/bin/
 	@cp ${USERVM} ${SYSROOT_DIR}/bin/
 endif
-	@cp ${RUN_NANVIXD_SCRIPT} ${SYSROOT_DIR}/etc/scripts/
 endif
 	@cp ${LIBPOSIX} ${SYSROOT_DIR}/lib/
-	@cp -r ${SCRIPTS_DIR}/common/* ${SYSROOT_DIR}/etc/scripts/
+	@mkdir -p ${SYSROOT_DIR}/etc/scripts/common
+	@cp -r ${SCRIPTS_DIR}/common/* ${SYSROOT_DIR}/etc/scripts/common/
 	@cp -r ${BUILD_DIR}/user/linker/$(TARGET)/user.ld ${SYSROOT_DIR}/lib/
 	@$(MAKE_QUIET) update-sysroot-link
 
@@ -473,7 +490,7 @@ help:
 	@echo ""
 	@echo "Testing Targets"
 	@echo "  run-unit-tests       Run unit tests for libraries and components"
-	@echo "  run-nanvixd-tests    Run system integration tests"
+	@echo "  run-nanvix-tests     Run system integration tests using nanvix-test"
 	@echo ""
 	@echo "Execution Targets"
 	@echo "  debug    Run system in debug mode"
@@ -481,7 +498,6 @@ help:
 	@echo "  run      Run system in release mode"
 	@echo ""
 	@echo "Build Parameters (override with VAR=value, see Parameter Values section below)"
-	@echo "  BUILD_OPT        Build optional software (default: $(BUILD_OPT)) [impacts build time]"
 	@echo "  L2_VM            Enable L2 VM deployment (default: $(L2_VM))"
 	@echo "  LOG_LEVEL        Logging verbosity (default: $(LOG_LEVEL))"
 	@echo "  MACHINE          Target machine type (default: $(MACHINE))"
@@ -501,7 +517,6 @@ help:
 	@echo "  RELEASE         yes, no"
 	@echo "  LOG_LEVEL       trace, debug, info, warn, error"
 	@echo "  PROFILER        yes, no"
-	@echo "  BUILD_OPT       yes, no"
 	@echo "  L2_VM           yes, no"
 	@echo "  MAKE_NO_PRINT   yes, no"
 
@@ -526,7 +541,11 @@ rust-lint-check: \
 	rust-lint-check-wasm-binaries
 
 ifneq ($(strip $(filter $(MACHINE),microvm hyperlight)),)
-rust-lint-check: rust-lint-check-host-binaries rust-lint-check-host-rlibs rust-lint-check-nanvixd rust-lint-check-uservm rust-lint-check-nanvix-bench rust-lint-check-nanvix-test
+rust-lint-check: rust-lint-check-host-binaries rust-lint-check-host-rlibs rust-lint-check-nanvixd rust-lint-check-uservm rust-lint-check-nanvix-test
+endif
+
+ifneq ($(strip $(filter $(MACHINE),microvm)),)
+rust-lint-check: rust-lint-check-nanvix-bench
 endif
 
 # Fixes code linting issues.
@@ -539,16 +558,27 @@ rust-lint: \
 	rust-lint-wasm-binaries
 
 ifneq ($(strip $(filter $(MACHINE),microvm hyperlight)),)
-rust-lint: rust-lint-host-binaries rust-lint-host-rlibs rust-lint-nanvixd rust-lint-uservm rust-lint-nanvix-bench rust-lint-nanvix-test
+rust-lint: rust-lint-host-binaries rust-lint-host-rlibs rust-lint-nanvixd rust-lint-uservm rust-lint-nanvix-test
 endif
+
+ifneq ($(strip $(filter $(MACHINE),microvm)),)
+rust-lint: rust-lint-nanvix-bench
+endif
+
+# Source file lists - use git ls-files if in a git repo, fall back to find.
+# This is needed because Docker builds exclude the .git directory.
+PYTHON_FILES := $(shell git ls-files -- "*.py" 2>/dev/null || find . -name "*.py" -not -path "*/venv/*" -not -path "*/.venv/*" -not -path "*/__pycache__/*" -not -path "*/toolchain/*" -not -path "*/target/*" -not -path "*/.cargo/*")
+C_CPP_FILES := $(shell git ls-files -- "*.c" "*.cpp" "*.h" "*.hpp" 2>/dev/null || find . -type f \( -name "*.c" -o -name "*.cpp" -o -name "*.h" -o -name "*.hpp" \) -not -path "*/toolchain/*" -not -path "*/target/*" -not -path "*/.cargo/*")
+SHELL_FILES := $(shell git ls-files -- "*.sh" 2>/dev/null || find . -name "*.sh" -not -path "*/toolchain/*" -not -path "*/target/*" -not -path "*/.cargo/*")
+ALL_SOURCE_FILES := $(shell git ls-files 2>/dev/null || find . -type f -not -path "*/target/*" -not -path "*/toolchain/*" -not -path "*/venv/*" -not -path "*/.venv/*" -not -path "*/.git/*" -not -path "*/__pycache__/*" -not -path "*/.cargo/*")
 
 # Fixes spelling errors in source code and documentation.
 spellcheck-fix:
-	codespell --write-changes $(shell git ls-files)
+	codespell --write-changes $(ALL_SOURCE_FILES)
 
 # Checks for spelling errors in source code and documentation.
 spellcheck:
-	codespell $(shell git ls-files)
+	codespell $(ALL_SOURCE_FILES)
 
 # Fixes code formatting issues.
 format: \
@@ -572,7 +602,11 @@ rust-format: \
 	format-wasm-binaries
 
 ifneq ($(strip $(filter $(MACHINE),microvm hyperlight)),)
-rust-format: format-host-binaries format-host-rlibs format-nanvixd format-uservm format-nanvix-bench format-nanvix-test
+rust-format: format-host-binaries format-host-rlibs format-nanvixd format-uservm format-nanvix-test
+endif
+
+ifneq ($(strip $(filter $(MACHINE),microvm)),)
+rust-format: format-nanvix-bench
 endif
 
 # Checks Rust code formatting.
@@ -585,7 +619,11 @@ rust-format-check: \
 	format-check-wasm-binaries
 
 ifneq ($(strip $(filter $(MACHINE),microvm hyperlight)),)
-rust-format-check: format-check-host-binaries format-check-host-rlibs format-check-nanvixd format-check-uservm format-check-nanvix-bench format-check-nanvix-test
+rust-format-check: format-check-host-binaries format-check-host-rlibs format-check-nanvixd format-check-uservm format-check-nanvix-test
+endif
+
+ifneq ($(strip $(filter $(MACHINE),microvm)),)
+rust-format-check: format-check-nanvix-bench
 endif
 
 # Python lint variables
@@ -603,17 +641,17 @@ python-init:
 	@$(PYTHON_VENV_DIRECTORY)/bin/pip3 install "black>=24.0.0" "flake8>=7.0.0" > /dev/null
 
 python-format: python-init
-	@$(PYTHON_VENV_DIRECTORY)/bin/python3 -m black $(shell git ls-files -- "*.py") $(PY_VERBOSE)
+	@$(PYTHON_VENV_DIRECTORY)/bin/python3 -m black $(PYTHON_FILES) $(PY_VERBOSE)
 
 python-format-check: python-init
-	@$(PYTHON_VENV_DIRECTORY)/bin/python3 -m black --check $(shell git ls-files -- "*.py") $(PY_VERBOSE)
+	@$(PYTHON_VENV_DIRECTORY)/bin/python3 -m black --check $(PYTHON_FILES) $(PY_VERBOSE)
 
 python-lint: python-init
-	@$(PYTHON_VENV_DIRECTORY)/bin/python3 -m flake8 $(shell git ls-files -- "*.py") $(PY_VERBOSE)
+	@$(PYTHON_VENV_DIRECTORY)/bin/python3 -m flake8 $(PYTHON_FILES) $(PY_VERBOSE)
 
 # Checks for linting issues in shell scripts.
 shell-lint-check:
-	@shellcheck -S warning $(shell git ls-files -- "*.sh")
+	@shellcheck -S warning $(SHELL_FILES)
 
 # Fixes code linting issues in shell scripts.
 shell-lint:
@@ -621,11 +659,11 @@ shell-lint:
 
 # Check C/C++ formatting style.
 clang-format-check:
-	@clang-format --dry-run --Werror $(shell git ls-files -- "*.c" "*.cpp" "*.h" "*.hpp")
+	@clang-format --dry-run --Werror $(C_CPP_FILES)
 
 # Format C/C++ files.
 clang-format:
-	@clang-format -i $(shell git ls-files -- "*.c" "*.cpp" "*.h" "*.hpp")
+	@clang-format -i $(C_CPP_FILES)
 
 check: \
 	check-kernel \
@@ -636,7 +674,11 @@ check: \
 	check-wasm-binaries
 
 ifneq ($(strip $(filter $(MACHINE),microvm hyperlight)),)
-check: check-host-binaries check-host-rlibs check-nanvixd check-uservm check-nanvix-bench check-nanvix-test
+check: check-host-binaries check-host-rlibs check-nanvixd check-uservm check-nanvix-test
+endif
+
+ifneq ($(strip $(filter $(MACHINE),microvm)),)
+check: check-nanvix-bench
 endif
 
 #===================================================================================================
@@ -682,9 +724,7 @@ endif
 test:
 	@$(MAKE) run-unit-tests
 ifneq ($(strip $(filter $(MACHINE),microvm hyperlight)),)
-	@$(MAKE) run-nanvixd-tests
-else
-	@echo "Skipping run-nanvixd-tests; MACHINE=$(MACHINE) does not support nanvixd system tests."
+	@$(MAKE) run-nanvix-tests
 endif
 
 run-unit-tests: all-nanvix test-guest-rlibs
@@ -693,13 +733,21 @@ ifneq ($(strip $(filter $(MACHINE),microvm hyperlight)),)
 run-unit-tests: test-host-rlibs
 endif
 
-include build/make/test.mk
+# Determine the test configuration file based on deployment mode.
+ifeq ($(SINGLE_PROCESS),yes)
+NANVIX_TEST_CONFIG := test/test-single_process.toml
+else ifeq ($(L2_VM),yes)
+NANVIX_TEST_CONFIG := test/test-l2.toml
+else
+NANVIX_TEST_CONFIG := test/test-multi_process.toml
+endif
 
-#===================================================================================================
-# Build Rules for Optional Software
-#===================================================================================================
+NANVIX_TEST_BIN := $(BINARIES_DIR)/nanvix-test.elf
 
-include build/make/optional.mk
+.PHONY: run-nanvix-tests
+run-nanvix-tests: all-nanvix
+	@echo "Running integration tests with configuration: $(NANVIX_TEST_CONFIG)"
+	RUST_LOG=$(LOG_LEVEL) $(NANVIX_TEST_BIN) $(NANVIX_TEST_CONFIG)
 
 #===================================================================================================
 # Build Rules for L2 System VM Snapshot

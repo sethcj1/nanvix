@@ -14,10 +14,10 @@ types and supports various runtimes.
 - **Languages:** Rust (kernel, daemons, libraries), C/C++ (tests), Python and Shell (tooling)
 - **Target Architecture:** x86 (32-bit)
 - **Target Machines:** microvm (default), hyperlight, qemu-pc, qemu-isapc, qemu-baremetal
-- **Runtimes:** Python 3.12.3, Libstdc++ v3, Newlib 4.4.0, WebAssembly (via QuickJS and wasmd)
+- **Runtimes:** Python 3.12.3, Libstdc++ v3, Newlib 4.4.0, WebAssembly (via QuickJS and wasmd) *(built externally)*
 - **Build System:** Bash Scripts + Make + Cargo (Rust) with custom toolchain
-- **Development Tools:** Binutils v2.40, GCC v12.4.0, G++ v12.4.0, GFortran v12.4.0, Rustc v1.87.0
-- **Supported Libraries:** OpenBLAS v0.3.29, OpenSSL v3.5.0, SQLite v3.49.0, Zlib v1.3.1
+- **Development Tools:** Binutils v2.40, GCC v12.4.0, G++ v12.4.0, GFortran v12.4.0, Rustc v1.93.0
+- **Supported Libraries:** OpenBLAS v0.3.29, OpenSSL v3.5.0, SQLite v3.49.0, Zlib v1.3.1 *(built externally)*
 
 ## Repository Structure
 
@@ -86,12 +86,6 @@ To get started with the `z` utility, run:
 ./z build -- kernel          # Build kernel only
 ./z build -- all-nanvixd     # Build nanvixd only
 ./z build -- all-uservm      # Build uservm only
-
-# Full build (includes optional components)
-./z build -- BUILD_OPT=yes all
-
-# Fast build (skips optional components)
-./z build -- BUILD_OPT=no all
 ```
 
 ### Build Parameters
@@ -105,7 +99,6 @@ Key build parameters can be set as environment variables or via the `z` utility:
 - `PROFILER` - Enable profiler: `yes` or `no` (default)
 - `SINGLE_PROCESS` - Single-process deployment: `yes` (default) or `no`
 - `L2_VM` - L2 VM deployment: `yes` or `no` (default)
-- `BUILD_OPT` - Build optional software: `yes` (default) or `no`
 
 Example:
 
@@ -152,42 +145,6 @@ Example:
 ./z build --with-cached-options -- run-unit-tests
 ```
 
-#### System Tests
-
-System tests run against a live Nanvix system and come in two modes:
-
-**HTTP Mode Tests** (supports all program types including WASM and interpreters):
-
-```bash
-./z build --with-cached-options -- run-nanvixd-http-tests
-```
-
-**Terminal Mode Tests** (native executables only):
-
-```bash
-./z build --with-cached-options -- run-nanvixd-terminal-tests
-```
-
-**Run specific test suites:**
-
-```bash
-# Run all system tests
-make run-nanvixd-tests
-
-# Run specific test categories
-make run-nanvixd-http-tests-c-bindings
-make run-nanvixd-http-tests-file
-make run-nanvixd-http-tests-quickjs
-```
-
-#### Manual System Test
-
-For manual testing or debugging:
-
-```bash
-scripts/test-nanvixd.sh 127.0.0.1:8181 bin/hello-c.elf '' '[]' 'Hello, world from C!'
-```
-
 #### Benchmarking
 
 ```bash
@@ -229,7 +186,10 @@ This runs formatting checks, linting, spell checking, building, and all tests.
 
 #### Style & Formatting (Rust only)
 
-- Do not use `panic!`, `unwrap()`, or `expect()`, instead return `Result<T, E>`.
+- Do not use `panic!`, `unwrap()`, or `expect()` in production code, instead return `Result<T, E>`.
+  - In `#[cfg(test)]` modules, `unwrap()` and `expect()` are acceptable since test failures are expected to panic.
+  - Prefer `expect()` with a descriptive message over `unwrap()` in tests to provide failure context.
+  - Use `#![deny(...)]` instead of `#![forbid(...)]` for `clippy::unwrap_used` and `clippy::expect_used` lints so that test modules can selectively `#[allow]` them.
 - Avoid `unsafe` unless strictly necessary. When unavoidable, narrow its scope and document pre/post conditions.
 - Always add explicit type annotation when defining variables and constants, even if type can be inferred (e.g., `let x: u32 = 42;`).
 - Prefix all import statements with `::` (e.g., use `::std::fs` instead of `std::fs`).
@@ -309,7 +269,7 @@ This runs formatting checks, linting, spell checking, building, and all tests.
 - Member fields in `struct`s must be private and accessed via getter/setter methods.
 - Verify that all imports use the `::` prefix convention.
 - Check that error paths log before returning.
-- Ensure no `unwrap()`, `expect()`, or `panic!()` are used.
+- Ensure no `unwrap()`, `expect()`, or `panic!()` are used in production code. In `#[cfg(test)]` modules, `expect()` is preferred over `unwrap()` for better failure diagnostics.
 - Verify unsafe blocks are minimized and properly documented.
 - Check that explicit type annotations are used for variable declarations.
 

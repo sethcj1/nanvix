@@ -32,6 +32,7 @@ extern crate alloc;
 
 use crate::{
     hal::{
+        io::IoMemoryAllocator,
         mem::{
             AccessPermission,
             Address,
@@ -206,18 +207,17 @@ fn test() {
 /// # Parameters
 ///
 /// - `mm`: A reference to the virtual memory manager to use.
-/// - `pm`: A reference to the process manager to use.
 /// - `kmods`: A reference to the list of kernel modules to spawn.
 ///
 /// # Returns
 ///
 /// The number of servers that were successfully spawned.
 ///
-fn spawn_servers(
-    mm: &mut VirtMemoryManager,
-    pm: &mut ProcessManager,
-    kmods: &LinkedList<KernelModule>,
-) -> usize {
+fn spawn_servers(mm: &mut VirtMemoryManager, kmods: &LinkedList<KernelModule>) -> usize {
+    // SAFETY: the process manager is initialized, this is a single-core system, interrupts are
+    // disabled, and the resulting `&mut ProcessManager` does not alias `mm`.
+    let pm: &mut ProcessManager = unsafe { ProcessManager::get_mut() };
+
     let mut count: usize = 0;
     // Spawn all servers.
     for kmod in kmods.iter() {
@@ -265,15 +265,17 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
         Option<usize>,
         LinkedList<MemoryRegion<VirtualAddress>>,
         LinkedList<TruncatedMemoryRegion<VirtualAddress>>,
+        IoMemoryAllocator,
         LinkedList<KernelModule>,
     );
-    let (madt, mem_lower, mut memory_regions, mut mmio_regions, kernel_modules): KernelArgs =
-        match kargs.parse() {
+    let (madt, mem_lower, mut memory_regions, mut mmio_regions, mut ioaddresses, kernel_modules):
+        KernelArgs = match kargs.parse() {
             Ok(bootinfo) => (
                 bootinfo.madt,
                 bootinfo.mem_lower,
                 bootinfo.memory_regions,
                 bootinfo.mmio_regions,
+                bootinfo.ioaddresses,
                 bootinfo.kernel_modules,
             ),
             Err(err) => {
@@ -309,12 +311,14 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
         }
     }
 
-    let mut hal: Hal = match hal::init(&mut memory_regions, &mut mmio_regions, &madt, mem_lower) {
-        Ok(hal) => hal,
-        Err(err) => {
-            panic!("failed to initialize hardware abstraction layer: {:?}", err);
-        },
-    };
+    let mut hal: Hal =
+        match hal::init(&mut memory_regions, &mut mmio_regions, &mut ioaddresses, &madt, mem_lower)
+        {
+            Ok(hal) => hal,
+            Err(err) => {
+                panic!("failed to initialize hardware abstraction layer: {:?}", err);
+            },
+        };
 
     // Initialize the memory manager.
     let (root, mut mm): (Vmem, VirtMemoryManager) =
@@ -325,12 +329,9 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
             },
         };
 
-    let mut pm: ProcessManager = match pm::init(&mut hal, root) {
-        Ok(pm) => pm,
-        Err(err) => {
-            panic!("failed to initialize process manager: {:?}", err);
-        },
-    };
+    if let Err(err) = pm::init(&mut hal, root) {
+        panic!("failed to initialize process manager: {:?}", err);
+    }
 
     // Start application cores.
     #[cfg(feature = "smp")]
@@ -412,7 +413,7 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
     let cores_online: usize = CORES_ONLINE.load(Ordering::Acquire);
     info!("number of cores online: {}", cores_online);
 
-    let status: ExitStatus = if spawn_servers(&mut mm, &mut pm, &kernel_modules) > 0 {
+    let status: ExitStatus = if spawn_servers(&mut mm, &kernel_modules) > 0 {
         // Initialize kernel call dispatcher.
         kcall::init();
 
@@ -423,7 +424,7 @@ pub extern "C" fn kmain(kargs: &KernelArguments) {
             }
         }
 
-        kcall::handler(&mut hal, &mut mm, &mut pm)
+        kcall::handler(&mut hal, &mut mm)
     } else {
         ExitStatus::ok()
     };

@@ -72,12 +72,8 @@ impl Bitmap {
         }
 
         // Allocate the bitmap.
-        let mut array: RawArray<u8> = RawArray::new(number_of_bits / u8::BITS as usize)?;
-
-        // Zero out the bitmap.
-        for byte in array.iter_mut() {
-            *byte = 0;
-        }
+        // Note: RawArray::new() guarantees zero-initialization of the backing storage.
+        let array: RawArray<u8> = RawArray::new(number_of_bits / u8::BITS as usize)?;
 
         Ok(Self {
             number_of_bits,
@@ -100,19 +96,23 @@ impl Bitmap {
     ///
     /// Upon success, a new bitmap is returned. Upon failure, an error is returned instead.
     ///
-    pub fn from_raw_array(mut array: RawArray<u8>) -> Self {
-        // NOTE: no need to test if the length of the raw array is valid, as it is by construction.
+    /// # Errors
+    ///
+    /// - `InvalidArgument` if the array length multiplied by 8 overflows `usize`.
+    ///
+    pub fn from_raw_array(array: RawArray<u8>) -> Result<Self, Error> {
+        let number_of_bits: usize =
+            array.len().checked_mul(u8::BITS as usize).ok_or_else(|| {
+                Error::new(ErrorCode::InvalidArgument, "bitmap size overflow: array too large")
+            })?;
 
-        // Zero out the bitmap.
-        for byte in array.iter_mut() {
-            *byte = 0;
-        }
+        // Note: RawArray guarantees zero-initialization of the backing storage.
 
-        Self {
-            number_of_bits: array.len() * u8::BITS as usize,
+        Ok(Self {
+            number_of_bits,
             bits: array,
             usage: 0,
-        }
+        })
     }
 
     ///

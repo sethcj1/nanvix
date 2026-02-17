@@ -12,48 +12,10 @@ jobs:
       contents: read
 
     steps:
-      - name: Show Disk Usage
-        run: df -h
-
-      - name: Free Up Disk Space
-        run: |
-          # Remove Java (JDKs)
-          sudo rm -rf /usr/lib/jvm
-
-          # Remove .NET SDKs
-          sudo rm -rf /usr/share/dotnet
-
-          # Remove Swift toolchain
-          sudo rm -rf /usr/share/swift
-
-          # Remove Haskell (GHC)
-          sudo rm -rf /usr/local/.ghcup
-
-          # Remove Julia
-          sudo rm -rf /usr/local/julia*
-
-          # Remove Android SDKs
-          sudo rm -rf /usr/local/lib/android
-
-          # Remove Chromium (optional if not using for browser tests)
-          sudo rm -rf /usr/local/share/chromium
-
-          # Remove Microsoft/Edge and Google Chrome builds
-          sudo rm -rf /opt/microsoft /opt/google
-
-          # Remove Azure CLI
-          sudo rm -rf /opt/az
-
-          # Remove PowerShell
-          sudo rm -rf /usr/local/share/powershell
-
-          docker system prune -af || true
-          docker builder prune -af || true
-
-      - name: Show Disk Usage
-        run: df -h
-
       - uses: actions/checkout@v6
+
+      - name: "Free Disk Space"
+        uses: ./.github/actions/free-disk-space
 
       - name: Install Rust
         run: |
@@ -61,28 +23,6 @@ jobs:
           source $HOME/.cargo/env
           rustup default nightly
 
-      - name: Install Docker
-        run: |
-          # Add Docker's official GPG key:
-          sudo apt-get update
-          sudo apt-get install ca-certificates curl
-          sudo install -m 0755 -d /etc/apt/keyrings
-          sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-          sudo chmod a+r /etc/apt/keyrings/docker.asc
-
-          # Add the repository to Apt sources:
-          echo \
-            "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
-            $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}") stable" | \
-            sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-          sudo apt-get update
-
-          sudo apt-get install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-
-          # Add the current user to the Docker group.
-          sudo groupadd docker || true
-          sudo usermod -aG docker $USER
-
       - name: Pull Nanvix Docker Image
         run: |
-          docker pull nanvix/toolchain:latest
+          docker pull nanvix/toolchain:latest-minimal

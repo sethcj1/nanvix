@@ -1,0 +1,687 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+name: "Nanvix CI/CD"
+
+on:
+  workflow_dispatch:
+
+  pull_request:
+    types:
+      - 'opened'
+      - 'synchronize'
+      - 'reopened'
+      - 'ready_for_review'
+    branches:
+      - 'dev'
+
+  push:
+    branches:
+      - 'dev'
+
+# Cancel previous running actions for the same PR
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
+
+env:
+  SCCACHE: "/usr/local/bin/sccache"
+
+jobs:
+
+  # ==========================================================================================
+  # Pre-check
+  # ==========================================================================================
+
+  precheck:
+    uses: nanvix/nanvix/.github/workflows/branch-up-to-date.yml@dev
+    secrets: inherit
+
+  # ==========================================================================================
+  # Stage 1: Source Checks (GitHub-Hosted Runners)
+  # ==========================================================================================
+
+  # Run config-independent source checks once (format, spellcheck) instead of
+  # repeating them in every matrix entry. The CI job waits for these to pass.
+  checks:
+    name: "Source Checks"
+    needs: precheck
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    # Only run the CI for:
+    # - Non-merge pushes to 'dev'.
+    # - Non-draft PRs.
+    if: |
+      github.repository == 'nanvix/nanvix' &&
+      needs.precheck.outputs.up_to_date == 'true' && (
+        github.event_name != 'push' ||
+        github.event.head_commit == null ||
+        !startsWith(github.event.head_commit.message, 'Merge ')
+      ) && (
+        github.event_name != 'pull_request' ||
+        !github.event.pull_request.draft
+      )
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: "Setup"
+      uses: ./.github/actions/docker-setup
+
+    # The docker-check action's default parameters (machine-type, deployment-type,
+    # etc.) are passed through to make but are ignored by config-independent
+    # targets like format-check and spellcheck.
+    - name: "Check Code Format"
+      uses: ./.github/actions/docker-check
+      with:
+        target: 'format-check'
+
+    - name: "Spellcheck"
+      uses: ./.github/actions/docker-check
+      with:
+        target: 'spellcheck'
+
+  # ==========================================================================================
+  # Stage 1+2: Lint, Build, Unit Test, and Integration Test
+  # ==========================================================================================
+
+  # Lint is config-dependent (features differ per machine-type + deployment-type)
+  # but does NOT depend on build-type (debug vs release). Run lint once per
+  # unique (machine-type, deployment-type) pair (5 jobs) instead of once per
+  # build matrix entry (10 jobs).
+  lint:
+    name: "Lint (${{ matrix.machine-type }}, ${{ matrix.deployment-type }})"
+    needs: [precheck, checks]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine-type: [qemu-pc, microvm, hyperlight]
+        deployment-type: [single-process, multi-process]
+        exclude:
+          - machine-type: qemu-pc
+            deployment-type: single-process
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    if: |
+      github.repository == 'nanvix/nanvix' &&
+      needs.precheck.outputs.up_to_date == 'true' && (
+        github.event_name != 'push' ||
+        github.event.head_commit == null ||
+        !startsWith(github.event.head_commit.message, 'Merge ')
+      ) && (
+        github.event_name != 'pull_request' ||
+        !github.event.pull_request.draft
+      )
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: "Setup"
+      uses: ./.github/actions/docker-setup
+
+    - name: "Lint"
+      uses: ./.github/actions/docker-check
+      with:
+        target: 'lint-check'
+        release: 'debug'
+        log-level: 'trace'
+        machine-type: '${{ matrix.machine-type }}'
+        deployment-type: '${{ matrix.deployment-type }}'
+
+  # Each matrix entry builds on a GitHub-hosted runner. Integration tests run
+  # in a separate ci-test job (typically on self-hosted runners) that depends
+  # on the completion of the entire ci-build matrix, so tests start only after
+  # all builds have finished rather than as soon as an individual build
+  # completes.
+  ci-build:
+    name: "Build (${{ matrix.build-type }}, ${{ matrix.machine-type }}, ${{ matrix.deployment-type }})"
+    needs: [precheck, checks, lint]
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        build-type: [debug, release]
+        machine-type: [qemu-pc, microvm, hyperlight]
+        deployment-type: [single-process, multi-process]
+        exclude:
+          - machine-type: qemu-pc
+            deployment-type: single-process
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    if: |
+      github.repository == 'nanvix/nanvix' &&
+      needs.precheck.outputs.up_to_date == 'true' && (
+        github.event_name != 'push' ||
+        github.event.head_commit == null ||
+        !startsWith(github.event.head_commit.message, 'Merge ')
+      ) && (
+        github.event_name != 'pull_request' ||
+        !github.event.pull_request.draft
+      )
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: "Setup"
+      uses: ./.github/actions/docker-setup
+
+    - name: "Setup sccache"
+      uses: Mozilla-Actions/sccache-action@v0.0.9
+      with:
+        version: "v0.10.0"
+
+    - name: "Build & Unit Test"
+      uses: ./.github/actions/docker-build
+      with:
+        release: '${{ matrix.build-type }}'
+        # Use 'error' log level for release builds to match release archive settings,
+        # enabling reuse of build artifacts and avoiding a redundant rebuild.
+        log-level: ${{ matrix.build-type == 'release' && 'error' || 'trace' }}
+        machine-type: '${{ matrix.machine-type }}'
+        deployment-type: '${{ matrix.deployment-type }}'
+        sccache-gha-enabled: 'true'
+
+    - name: "Upload Build Artifacts"
+      uses: actions/upload-artifact@v6
+      with:
+        name: ci-build-${{ matrix.build-type }}-${{ matrix.machine-type }}-${{ matrix.deployment-type }}
+        overwrite: true
+        retention-days: 1
+        path: |
+          bin/
+          images/
+          lib/
+          sysroot-${{ matrix.build-type }}/
+          nanvix-*.tar.bz2
+
+    - name: "Upload logs in case of failures"
+      if: failure()
+      uses: actions/upload-artifact@v6
+      with:
+        name: nanvix-ci-logs-${{ github.event.pull_request.number || github.run_number }}-${{ matrix.build-type }}-${{ matrix.machine-type }}-${{ matrix.deployment-type }}
+        overwrite: 'true'
+        path: |
+          logs/
+          **/*.log
+          **/*.out
+          **/*.err
+
+  ci-test:
+    name: "Test (${{ matrix.build-type }}, ${{ matrix.machine-type }}, ${{ matrix.deployment-type }})"
+    needs: [ci-build]
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        build-type: [debug, release]
+        machine-type: [qemu-pc, microvm, hyperlight]
+        deployment-type: [single-process, multi-process]
+        exclude:
+          - machine-type: qemu-pc
+            deployment-type: single-process
+    runs-on:
+      group: Test
+    permissions:
+      contents: read
+
+    steps:
+    - name: "Pre-Checkout Cleanup"
+      shell: bash
+      run: |
+        # Previous runs may leave root-owned files (e.g., images/l2-sysvm-rootfs/dev)
+        # that prevent actions/checkout from resetting the workspace. The cleanup
+        # composite action cannot run before checkout, so perform a direct cleanup
+        # of the images directory without executing any workspace scripts.
+        if [[ -d "${GITHUB_WORKSPACE}/images" ]]; then
+          echo "Removing images directory before checkout..."
+          sudo rm -rf "${GITHUB_WORKSPACE}/images"
+        fi
+
+    - uses: actions/checkout@v6
+
+    - name: "Pre-Cleanup Dangling Resources"
+      uses: ./.github/actions/cleanup
+      with:
+        phase: pre
+
+    - name: "Prepare Test Artifacts"
+      uses: ./.github/actions/prepare-test-artifacts
+      with:
+        build-type: '${{ matrix.build-type }}'
+        machine-type: '${{ matrix.machine-type }}'
+        deployment-type: '${{ matrix.deployment-type }}'
+
+    - name: "Integration Test"
+      uses: ./.github/actions/integration-test
+      with:
+        build-type: '${{ matrix.build-type }}'
+        machine-type: '${{ matrix.machine-type }}'
+        deployment-type: '${{ matrix.deployment-type }}'
+
+    - name: "Post-Cleanup Dangling Resources"
+      if: always()
+      uses: ./.github/actions/cleanup
+      with:
+        phase: post
+
+    - name: "Upload logs in case of failures"
+      if: failure()
+      uses: actions/upload-artifact@v6
+      with:
+        name: nanvix-integration-logs-${{ github.event.pull_request.number || github.run_number }}-${{ matrix.build-type }}-${{ matrix.machine-type }}-${{ matrix.deployment-type }}
+        overwrite: 'true'
+        path: |
+          logs/
+          **/*.log
+          **/*.out
+          **/*.err
+
+  # ==========================================================================================
+  # Stage 3: L2 and Benchmark (Self-Hosted Runners)
+  # ==========================================================================================
+
+  # L2 configurations require .git for generate-l2-initramfs.sh, so they build
+  # from source on self-hosted runners with a local toolchain.
+  ci-l2:
+    name: "L2 (${{ matrix.build-type }}, ${{ matrix.machine-type }})"
+    needs: [precheck, checks]
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        build-type: [debug, release]
+        machine-type: [microvm, hyperlight]
+    runs-on:
+      group: Test
+    permissions:
+      contents: read
+
+    if: |
+      github.repository == 'nanvix/nanvix' &&
+      needs.precheck.outputs.up_to_date == 'true' && (
+        github.event_name != 'push' ||
+        github.event.head_commit == null ||
+        !startsWith(github.event.head_commit.message, 'Merge ')
+      ) && (
+        github.event_name != 'pull_request' ||
+        !github.event.pull_request.draft
+      )
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: "Pre-Cleanup Dangling Resources"
+      uses: ./.github/actions/cleanup
+      with:
+        phase: pre
+
+    - name: "Link Toolchain Directory"
+      uses: ./.github/actions/link-toolchain
+
+    - name: "Lint"
+      uses: ./.github/actions/lint
+      with:
+        release: '${{ matrix.build-type }}'
+        log-level: 'trace'
+        machine-type: '${{ matrix.machine-type }}'
+        deployment-type: 'l2'
+
+    - name: "Build"
+      uses: ./.github/actions/build
+      with:
+        release: '${{ matrix.build-type }}'
+        # Use 'error' log level for release builds to match release archive settings,
+        # enabling reuse of build artifacts and avoiding a redundant rebuild.
+        log-level: ${{ matrix.build-type == 'release' && 'error' || 'trace' }}
+        machine-type: '${{ matrix.machine-type }}'
+        deployment-type: 'l2'
+
+    - name: "Test"
+      uses: ./.github/actions/test
+      with:
+        release: '${{ matrix.build-type }}'
+        log-level: ${{ matrix.build-type == 'release' && 'error' || 'trace' }}
+        machine-type: '${{ matrix.machine-type }}'
+        deployment-type: 'l2'
+
+    - name: "Collect L2 diagnostics"
+      if: failure()
+      uses: ./.github/actions/collect-l2-diagnostics
+
+    - name: "Post-Cleanup Dangling Resources"
+      if: always()
+      uses: ./.github/actions/cleanup
+      with:
+        phase: post
+
+    - name: "Upload logs in case of failures"
+      if: failure()
+      uses: actions/upload-artifact@v6
+      with:
+        name: nanvix-l2-logs-${{ github.event.pull_request.number || github.run_number }}-${{ matrix.build-type }}-${{ matrix.machine-type }}
+        overwrite: 'true'
+        path: |
+          logs/
+          **/*.log
+          **/*.out
+          **/*.err
+
+  # Build from source and run micro-benchmarks on baremetal self-hosted runners.
+  # Benchmarks require L2_VM=yes which needs .git, so they cannot use Docker builds.
+  benchmark:
+    name: "Benchmark"
+    needs: [precheck, checks]
+    timeout-minutes: 240
+    runs-on:
+      group: Benchmark
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+
+    # NOTE: contents:write is needed for the benchmark-persist action to push
+    # results to the data/ directory. The actual git push only runs on dev
+    # (see benchmark-persist/action.yml). On PRs from forks the GITHUB_TOKEN
+    # is read-only anyway, so write permission is effectively a no-op there.
+    if: |
+      github.repository == 'nanvix/nanvix' &&
+      needs.precheck.outputs.up_to_date == 'true' && (
+        github.event_name != 'push' ||
+        github.event.head_commit == null ||
+        !startsWith(github.event.head_commit.message, 'Merge ')
+      ) && (
+        github.event_name != 'pull_request' ||
+        !github.event.pull_request.draft
+      )
+
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        # Use the deploy SSH key so that benchmark-persist can push results
+        # to the dev branch (the deploy key is a bypass actor for branch
+        # protection rules, matching the approach in create-minor-release).
+        ssh-key: ${{ secrets.DEPLOY_PRIVATE_SSH_KEY }}
+
+    - name: "Pre-Cleanup Dangling Resources"
+      uses: ./.github/actions/cleanup
+      with:
+        phase: pre
+
+    - name: "Link Toolchain Directory"
+      uses: ./.github/actions/link-toolchain
+
+    - name: "Build (Standard)"
+      uses: ./.github/actions/benchmark-build
+      with:
+        machine-type: 'microvm'
+
+    # FIXME(1171): the current L2 deployment involves a very slow network
+    # namespace creation, particularly at high-churn, so we must temporarily
+    # reduce the number of iterations of the benchmarks.
+    - name: "Run Micro-Benchmarks (Standard)"
+      uses: ./.github/actions/benchmark-run
+      with:
+        benchmarks: 'boot-time cold-start cold-start-l2 cold-start-uvm concurrent concurrent-l2 round-trip-latency warm-start warm-start-l2 warm-start-vmm'
+        machine-type: 'microvm'
+        iterations: '100'
+
+    - name: "Build (Echo-Breakdown)"
+      uses: ./.github/actions/benchmark-build
+      with:
+        machine-type: 'microvm'
+        timestamp-msg: 'yes'
+
+    - name: "Run Echo-Breakdown Benchmarks"
+      uses: ./.github/actions/benchmark-run
+      with:
+        benchmarks: 'echo-breakdown echo-breakdown-l2'
+        machine-type: 'microvm'
+        iterations: '1000'
+
+    - name: "Report Benchmark Results"
+      uses: ./.github/actions/benchmark-report
+      with:
+        benchmarks: 'boot-time,cold-start,cold-start-l2,cold-start-uvm,concurrent,concurrent-l2,echo-breakdown,echo-breakdown-l2,round-trip-latency,warm-start,warm-start-l2,warm-start-vmm'
+        machine-types: 'microvm'
+        archs: 'X64'
+        dev-dir: 'data'
+        runner-label: 'self-hosted'
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: "Persist results on dev"
+      if: github.ref_name == 'dev'
+      uses: ./.github/actions/benchmark-persist
+      with:
+        benchmarks: 'boot-time,cold-start,cold-start-l2,cold-start-uvm,concurrent,concurrent-l2,echo-breakdown,echo-breakdown-l2,round-trip-latency,warm-start,warm-start-l2,warm-start-vmm'
+        machine-types: 'microvm'
+        archs: 'X64'
+        target-dir: 'data'
+
+    - name: "Dump SCCACHE Statistics"
+      if: always()
+      uses: ./.github/actions/sccache-stats
+
+    - name: "Post-Cleanup Dangling Resources"
+      if: always()
+      uses: ./.github/actions/cleanup
+      with:
+        phase: post
+
+    - name: "Upload logs in case of benchmark failures"
+      if: failure()
+      uses: actions/upload-artifact@v6
+      with:
+        name: nanvix-benchmark-logs-${{ github.event.pull_request.number || github.run_number }}
+        overwrite: 'true'
+        path: |
+          logs/
+          **/*.log
+          **/*.out
+          **/*.err
+          bench_*.txt
+
+  # Run micro-benchmarks on a GitHub-hosted runner using Docker so that
+  # results are collected even without self-hosted hardware.
+  # L2 benchmarks are intentionally excluded as they require self-hosted
+  # infrastructure. CI runner results are stored in data/ci/ to keep them
+  # isolated from the self-hosted runner baselines in data/.
+  benchmark-ci:
+    name: "Benchmark CI"
+    needs: [precheck, checks]
+    timeout-minutes: 120
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+
+    if: |
+      github.repository == 'nanvix/nanvix' &&
+      needs.precheck.outputs.up_to_date == 'true' && (
+        github.event_name != 'push' ||
+        github.event.head_commit == null ||
+        !startsWith(github.event.head_commit.message, 'Merge ')
+      ) && (
+        github.event_name != 'pull_request' ||
+        !github.event.pull_request.draft
+      )
+
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ssh-key: ${{ secrets.DEPLOY_PRIVATE_SSH_KEY }}
+
+    - name: "Setup"
+      uses: ./.github/actions/docker-setup
+
+    - name: "Setup sccache"
+      uses: Mozilla-Actions/sccache-action@v0.0.9
+      with:
+        version: "v0.10.0"
+
+    - name: "Build (Standard)"
+      uses: ./.github/actions/docker-benchmark-build
+      with:
+        machine-type: 'microvm'
+        sccache-gha-enabled: 'true'
+
+    - name: "Run Micro-Benchmarks (Standard)"
+      uses: ./.github/actions/docker-benchmark-run
+      with:
+        benchmarks: 'boot-time cold-start cold-start-uvm concurrent round-trip-latency warm-start warm-start-vmm'
+        machine-type: 'microvm'
+        iterations: '100'
+
+    - name: "Build (Echo-Breakdown)"
+      uses: ./.github/actions/docker-benchmark-build
+      with:
+        machine-type: 'microvm'
+        timestamp-msg: 'yes'
+        sccache-gha-enabled: 'true'
+
+    - name: "Run Echo-Breakdown Benchmarks"
+      uses: ./.github/actions/docker-benchmark-run
+      with:
+        benchmarks: 'echo-breakdown'
+        machine-type: 'microvm'
+        iterations: '1000'
+
+    - name: "Report Benchmark Results"
+      uses: ./.github/actions/benchmark-report
+      with:
+        benchmarks: 'boot-time,cold-start,cold-start-uvm,concurrent,echo-breakdown,round-trip-latency,warm-start,warm-start-vmm'
+        machine-types: 'microvm'
+        archs: 'X64'
+        dev-dir: 'data/ci'
+        runner-label: 'github-hosted'
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: "Persist results on dev"
+      if: github.ref_name == 'dev'
+      uses: ./.github/actions/benchmark-persist
+      with:
+        benchmarks: 'boot-time,cold-start,cold-start-uvm,concurrent,echo-breakdown,round-trip-latency,warm-start,warm-start-vmm'
+        machine-types: 'microvm'
+        archs: 'X64'
+        target-dir: 'data/ci'
+
+    - name: "Upload logs in case of benchmark failures"
+      if: failure()
+      uses: actions/upload-artifact@v6
+      with:
+        name: nanvix-benchmark-ci-logs-${{ github.event.pull_request.number || github.run_number }}
+        overwrite: 'true'
+        path: |
+          logs/
+          **/*.log
+          **/*.out
+          **/*.err
+          bench_*.txt
+
+  # ==========================================================================================
+  # Stage 4: Post Actions (Conditional)
+  # ==========================================================================================
+
+  # Create release archives for all applicable configurations.
+  release-archive:
+    name: "Release Archive (${{ matrix.machine-type }}, ${{ matrix.deployment-type }})"
+    needs: [ci-test, ci-l2]
+    if: |
+      github.repository == 'nanvix/nanvix' &&
+      github.ref == 'refs/heads/dev' &&
+      needs.ci-test.result == 'success' &&
+      needs.ci-l2.result == 'success'
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine-type: [qemu-pc, microvm, hyperlight]
+        deployment-type: [single-process, multi-process]
+        exclude:
+          - machine-type: qemu-pc
+            deployment-type: single-process
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: "Download CI Build Artifacts"
+      uses: actions/download-artifact@v7
+      with:
+        name: ci-build-release-${{ matrix.machine-type }}-${{ matrix.deployment-type }}
+        path: .
+
+    - name: "Package Release Archive"
+      id: release-archive
+      uses: ./.github/actions/release-package
+      with:
+        machine-type: '${{ matrix.machine-type }}'
+        deployment-type: '${{ matrix.deployment-type }}'
+
+    - name: "Upload Release Artifact"
+      uses: actions/upload-artifact@v6
+      with:
+        name: release-${{ matrix.machine-type }}-${{ matrix.deployment-type }}
+        path: ${{ steps.release-archive.outputs.archive-path }}
+        overwrite: true
+
+  # Publish the latest release to GitHub.
+  publish-latest:
+    name: "Publish Latest Release"
+    needs: release-archive
+    if: |
+      github.repository == 'nanvix/nanvix' &&
+      github.ref == 'refs/heads/dev' &&
+      needs.release-archive.result == 'success'
+    runs-on:
+      group: Test
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: "Publish Release"
+      uses: ./.github/actions/publish-release
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        dispatch-token: ${{ secrets.DISPATCH_TOKEN }}
+
+  # Create a minor release tag on merge commits to dev.
+  # This job runs independently of the CI pipeline because the pipeline skips
+  # merge commits while this job specifically targets them.
+  create-minor-release:
+    name: "Create Minor Release"
+    # Only run on merge commits to dev branch that were not made by github-actions[bot].
+    # This prevents infinite loops when the workflow commits back to dev.
+    # Checks:
+    # 1. Event is a push (not a PR or workflow_dispatch)
+    # 2. Actor is not github-actions[bot] (prevents workflow-triggered runs)
+    # 3. Commit author is not github-actions[bot] (prevents runs on bot commits)
+    if: >-
+      github.event_name == 'push' &&
+      github.actor != 'github-actions[bot]' &&
+      github.event.head_commit.author.username != 'github-actions[bot]' &&
+      github.event.head_commit.committer.username != 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v6
+        with:
+          ssh-key: ${{ secrets.DEPLOY_PRIVATE_SSH_KEY }}
+          fetch-depth: 0
+
+      - name: "Create Minor Release"
+        uses: ./.github/actions/create-minor-release

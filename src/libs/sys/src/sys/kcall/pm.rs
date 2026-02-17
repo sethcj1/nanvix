@@ -124,22 +124,75 @@ pub fn terminate(pid: ProcessIdentifier) -> Result<(), Error> {
 // Create Thread
 //==================================================================================================
 
-::core::arch::global_asm!(concat!(
-    ".global _do_start_thread\n",
-    ".extern _start_thread\n",
-    ".type _do_start_thread, @function\n",
-    "_do_start_thread:\n",
-    // Start call stack frame
-    "    mov ebp, esp\n",
-    "    push ecx\n",
-    "    push edx\n",
-    "    call _start_thread\n",
-    "1: jmp 1b"
-));
+::core::arch::global_asm!(
+    r#"
+    .global _do_start_thread
+    .extern _do_exit_thread
+    .type _do_start_thread, @function
+
+    _do_start_thread:
+        #
+        # Entry point for newly created threads.
+        #
+        # The kernel sets up a trap frame so that IRET "returns" to this function.
+        # The kernel passes the thread function pointer in EDX and its argument
+        # in ECX.
+        #
+        # This stub calls func(arg) and then _do_exit_thread(status) directly,
+        # enforcing 16-byte stack alignment before each CALL instruction. This
+        # avoids routing through a Rust intermediate function whose compiler-
+        # generated prologue may not preserve 16-byte alignment (the Nanvix Rust
+        # target disables SSE, so LLVM omits alignment-preserving prologues).
+        # The callee func may be compiled by GCC with SSE enabled and may
+        # therefore require 16-byte-aligned stack frames (e.g., movaps).
+        #
+
+        # Save func and arg into callee-saved registers.
+        # This is the thread root frame so there is no caller state to preserve.
+        mov esi, edx        # ESI = func
+        mov edi, ecx        # EDI = arg
+
+        # Set up frame pointer and force 16-byte alignment.
+        and esp, -16
+        mov ebp, esp
+
+        #
+        # Call func(arg).
+        #
+        # Stack alignment arithmetic (i386 SysV ABI):
+        #   and esp,-16 -> ESP = 0 (mod 16)   (force-aligned)
+        #   sub esp, 12 -> ESP = 4 (mod 16)   (alignment padding)
+        #   push edi    -> ESP = 0 (mod 16)   (push arg)
+        #   call esi    -> ESP = 12 (mod 16)  (return address pushed by CALL)
+        #
+        sub esp, 12
+        push edi
+        call esi
+
+        #
+        # Call _do_exit_thread(status).
+        #
+        # func() returned status in EAX.  Re-align the stack for the next call.
+        #
+        # Stack alignment arithmetic:
+        #   and esp,-16 -> ESP = 0 (mod 16)   (force-aligned)
+        #   sub esp, 12 -> ESP = 4 (mod 16)   (alignment padding)
+        #   push eax    -> ESP = 0 (mod 16)   (push status)
+        #   call        -> ESP = 12 (mod 16)  (return address pushed by CALL)
+        #
+        and esp, -16
+        sub esp, 12
+        push eax
+        call _do_exit_thread
+
+    # Safety net: _do_exit_thread() calls exit_thread() and never returns.
+    # If it somehow does, spin forever rather than falling through.
+    1: jmp 1b
+    "#
+);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _start_thread(func: extern "C" fn(usize) -> usize, arg: usize) -> ! {
-    let status = func(arg);
+pub extern "C" fn _do_exit_thread(status: usize) -> ! {
     let _ = exit_thread(status);
     unreachable!("failed to exit thread");
 }
@@ -156,7 +209,7 @@ pub fn create_thread(args: &mut ThreadCreateArgs) -> Result<ThreadIdentifier, Er
         return Err(Error::new(ErrorCode::InvalidArgument, "user function is set"));
     }
 
-    args.user_fn = VirtualAddress::from_raw_value(_do_start_thread as usize);
+    args.user_fn = VirtualAddress::from_raw_value(_do_start_thread as *const () as usize);
 
     let result: i64 =
         kcall1!(KcallNumber::CreateThread.into(), args as *const ThreadCreateArgs as usize as u32);

@@ -22,7 +22,7 @@ USER $USER
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=UTC
 
-ARG RUST_VERSION=nightly-2025-10-28
+ARG RUST_VERSION=nightly-2025-12-08
 
 # Install runtime and build dependencies via shared setup script (keeps parity with full image).
 COPY --from=source /opt/nanvix/src/nanvix/scripts/setup/ubuntu.sh /tmp/ubuntu.sh
@@ -48,9 +48,15 @@ COPY --from=source /opt/nanvix/version /opt/nanvix/version
 
 # Copy custom Rust toolchain (nanvix-x86) from source.
 COPY --from=source /opt/nanvix/src/rust/build/host/stage2 /opt/nanvix/rust-toolchain
-COPY --from=source /opt/nanvix/src/rust/build/x86_64-unknown-linux-gnu/stage2-tools-bin /opt/nanvix/rust-toolchain/bin-tools
+COPY --from=source /opt/nanvix/src/rust/build/host/stage2-tools-bin /opt/nanvix/rust-toolchain/bin-tools
 # Copy Rust library source code (needed for -Zbuild-std).
 COPY --from=source /opt/nanvix/src/rust/library /opt/nanvix/rust-toolchain/lib/rustlib/src/rust/library
+
+# Install sccache for build caching.
+ARG SCCACHE_VERSION=0.10.0
+RUN curl -fsSL "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+    | tar xz -C /usr/local/bin --strip-components=1 --wildcards '*/sccache' && \
+    chmod +x /usr/local/bin/sccache
 
 # Install Rust.
 RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain none
@@ -62,13 +68,13 @@ RUN rustup toolchain install "$RUST_VERSION" && \
     # Link custom Rust toolchain for Nanvix.
     rustup toolchain link nanvix-x86 /opt/nanvix/rust-toolchain && \
     # Copy cargo and other tools to stage2/bin so they're accessible.
-    cp /opt/nanvix/rust-toolchain/bin-tools/* /opt/nanvix/rust-toolchain/bin/ && \
+    cp --remove-destination /opt/nanvix/rust-toolchain/bin-tools/* /opt/nanvix/rust-toolchain/bin/ && \
     # Clean Rust artifacts.
     rm -rf "$HOME/.cargo/registry/cache" && \
     rm -rf "$HOME/.cargo/git/db"
 
 # Set environment variables for toolchain.
-ENV PATH=/opt/nanvix/bin:$PATH
+ENV PATH=$PATH:/opt/nanvix/bin
 ENV LD_LIBRARY_PATH=/opt/nanvix/lib
 
 # Verify toolchain is working.
